@@ -5,16 +5,19 @@
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI",
     Roboto, sans-serif;
 
-  --color-bg: #0b0d12;
-  --color-surface: #151821;
-  --color-surface-2: #1f2330;
-  --color-border: #2a2f3d;
+  /* Page background and the three "layers" of surfaces used in the design */
+  --color-bg: #0b0f17;
+  --color-surface: #0f1520;
+  --color-surface-2: #151c29;
+  --color-border: #1f2937;
 
   --color-text: #f3f4f6;
   --color-muted: #9ca3af;
 
+  /* Orange accent. accent-soft is the dim orange used behind the active nav link */
   --color-accent: #f5a524;
   --color-accent-hover: #e59300;
+  --color-accent-soft: #2e2211;
 
   --color-danger: #ef4444;
   --color-danger-hover: #dc2626;
@@ -56,4 +59,13 @@ body,
   );
   background-size: 800px 100%;
   animation: shimmer 1.4s linear infinite;
+}
+
+/* Hide the scrollbar on horizontal movie rows but keep them scrollable */
+.hide-scrollbar {
+  scrollbar-width: none;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
 }

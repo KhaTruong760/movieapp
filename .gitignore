@@ -6,6 +6,7 @@ __pycache__/
 venv/
 env/
 
+
 # Derived ML artifacts (regenerate from backend/recommender.ipynb)
 *.pkl
 
@@ -23,3 +24,7 @@ Thumbs.db
 # Env
 .env
 .env.local
+
+
+# design
+design/

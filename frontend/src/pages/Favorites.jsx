@@ -1,24 +1,27 @@
 import "../css/Favorites.css"
+import { FiHeart } from "react-icons/fi"
 import { useMovieContext } from "../context/MovieContext"
 import MovieCard from "../components/MovieCard"
+import PageHeader from "../components/PageHeader"
+import EmptyState from "../components/EmptyState"
 
 function Favorite() {
     const { favorites } = useMovieContext();
 
     return (
-        <div className="bg-bg text-text px-6 py-10 max-w-7xl mx-auto">
-            <h2 className="text-3xl font-bold mb-8">Your Favorites</h2>
+        <div className="px-4 md:px-8 py-8">
+            <PageHeader icon={FiHeart} title="Your Favorites" subtitle="Movies you love the most." />
             {favorites && favorites.length > 0 ? (
-                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-5">
                     {favorites.map((movie) => (
                         <MovieCard movie={movie} key={movie.id} />
                     ))}
                 </div>
             ) : (
-                <div className="text-center py-16 bg-surface border border-border rounded-xl max-w-xl mx-auto">
-                    <h3 className="text-xl font-semibold mb-2">No favorites yet</h3>
-                    <p className="text-muted">Start adding movies to your favorites and they will appear here.</p>
-                </div>
+                <EmptyState
+                    title="No favorites yet"
+                    text="Start adding movies to your favorites and they will appear here."
+                />
             )}
         </div>
     );

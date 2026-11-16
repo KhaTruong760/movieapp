@@ -1,7 +1,8 @@
 .movie-card {
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.2s ease, border-color 0.2s ease;
 }
 
 .movie-card:hover {
   transform: translateY(-4px);
+  border-color: var(--color-accent);
 }

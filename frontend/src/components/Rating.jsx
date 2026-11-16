@@ -3,7 +3,8 @@ import axios from "axios";
 import { useState, useEffect } from "react";
 import { API_URL } from "../services/api";
 
-const StarRating = ({ movieID, initialRating }) => {
+// onRated is optional and is called with the new rating after it is saved
+const StarRating = ({ movieID, initialRating, onRated }) => {
   const [rating, setRating] = useState(initialRating);
   const [hover, setHover] = useState(null);
   const [error, setError] = useState(null);
@@ -65,6 +66,7 @@ const StarRating = ({ movieID, initialRating }) => {
       
       console.info("Rating update successful:", response.data);
       setRating(newRating);
+      if (onRated) onRated(newRating);
     } catch (err) {
       console.error("Error updating rating:", err.response?.data || err.message);
       setError("Failed to update rating. Please try again.");
@@ -84,7 +86,7 @@ const StarRating = ({ movieID, initialRating }) => {
             <label key={i}>
               <input
                 type="radio"
-                name="rating"
+                name={`rating-${movieID}`}
                 className="appearance-none"
                 value={ratingValue}
                 onClick={() => updateRating(ratingValue)}
