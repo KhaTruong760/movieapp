@@ -25,7 +25,7 @@ const StarRating = ({ movieID, initialRating, onRated }) => {
       }
 
       try {
-        const response = await axios.get(`${API_URL}/api/rating/${movieID}`, {
+        const response = await axios.get(`${API_URL}/api/v1/rating/${movieID}`, {
           withCredentials: true
         });
         if (response.data && response.data.userRating !== undefined) {
@@ -54,7 +54,7 @@ const StarRating = ({ movieID, initialRating, onRated }) => {
       console.info("Sending rating update:", { movieID, rating: newRating });
       
       const response = await axios.post(
-        `${API_URL}/api/rating/update`,
+        `${API_URL}/api/v1/rating/update`,
         {
           movieID: Number(movieID),
           rating: Number(newRating)

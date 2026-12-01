@@ -1,6 +1,12 @@
 # movieapp
 A Movie Website
 
+## Running locally
+
+- Copy `.env.example` to `.env` and fill in real values (the backend refuses to start if `DATABASE_URL`, `SECRET_KEY` or `TMDB_API_KEY` is missing).
+- `docker compose up --build` starts Postgres, runs `alembic upgrade head` to create every table, then serves the API at `http://localhost:5000/api/v1` and the app at `http://localhost:3000`.
+- For `npm run dev`, copy `frontend/.env.example` to `frontend/.env.local`.
+
 ## Regenerating pickle files
 
 The recommender needs `backend/movies_list.pkl` and `backend/similarity.pkl`.

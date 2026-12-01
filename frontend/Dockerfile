@@ -5,6 +5,8 @@
   COPY . .
   ARG VITE_API_URL=http://localhost:5000
   ENV VITE_API_URL=$VITE_API_URL
+  ARG VITE_TMDB_API_KEY
+  ENV VITE_TMDB_API_KEY=$VITE_TMDB_API_KEY
   RUN npm run build
 
   FROM nginx:alpine

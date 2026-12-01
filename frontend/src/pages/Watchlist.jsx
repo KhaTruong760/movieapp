@@ -35,7 +35,7 @@ function Watchlist() {
     useEffect(() => {
         const fetchWatchlist = async () => {
             try {
-                const response = await axios.get(`${API_URL}/api/watchlist`);
+                const response = await axios.get(`${API_URL}/api/v1/watchlist`);
                 setWatchlist(response.data);
             }
                 catch (error) {
@@ -46,7 +46,7 @@ function Watchlist() {
         }, []);
         const removeFromWatchlist = async (movie_id) => {
             try {
-                await axios.post(`${API_URL}/api/watchlist/remove`, { id : movie_id  });
+                await axios.post(`${API_URL}/api/v1/watchlist/remove`, { id : movie_id  });
                 setWatchlist(watchlist.filter((movie) => movie.movie_id !== movie_id))
                 setMessage('Removed from watchlist!');
             } catch (error) {

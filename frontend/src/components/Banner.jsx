@@ -46,7 +46,7 @@ const MovieBanner = () => {
 
     const addToWatchlist = async () => {
         try {
-            await axios.post(`${API_URL}/api/watchlist/add`, { id: selectedMovie.id });
+            await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: selectedMovie.id });
             setMessage('Added to watchlist!');
         } catch (error) {
             setMessage(error.response?.data?.error || 'Error adding to watchlist');

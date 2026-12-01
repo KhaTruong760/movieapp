@@ -48,13 +48,13 @@ function MovieCard({ movie, extraMenuItems = [] }) {
 
     const addToWatchlist = async () => {
         try {
-            await axios.post(`${API_URL}/api/watchlist/add`, { id: movieId })
+            await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: movieId })
         } catch (e) { /* toast later */ }
     }
 
     const addToViewed = async () => {
         try {
-            await axios.post(`${API_URL}/api/viewed/add`, { id: movieId })
+            await axios.post(`${API_URL}/api/v1/viewed/add`, { id: movieId })
         } catch (e) { /* toast later */ }
     }
 

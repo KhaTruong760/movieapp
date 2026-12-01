@@ -16,7 +16,7 @@ const TABS = [
 // Asks the backend for movies similar to the given title.
 // Returns an empty list when the title is not in the dataset.
 const getRecommendations = async (movieTitle) => {
-  const url = `${API_URL}/api/recommendations?movie=${encodeURIComponent(movieTitle)}`;
+  const url = `${API_URL}/api/v1/recommendations?movie=${encodeURIComponent(movieTitle)}`;
   const response = await fetch(url, {
     method: 'GET',
     headers: { 'Content-Type': 'application/json' },
@@ -60,7 +60,7 @@ const MovieRecommendations = () => {
       setLoading(true);
 
       try {
-        const response = await axios.get(`${API_URL}/api/viewed`);
+        const response = await axios.get(`${API_URL}/api/v1/viewed`);
         const viewed = [...response.data].reverse();
 
         if (viewed.length === 0) {
@@ -124,8 +124,8 @@ const MovieRecommendations = () => {
   const fetchMovies = async (search = '') => {
     try {
       const url = search
-        ? `${API_URL}/api/movies?search=${encodeURIComponent(search)}`
-        : `${API_URL}/api/movies`;
+        ? `${API_URL}/api/v1/movies?search=${encodeURIComponent(search)}`
+        : `${API_URL}/api/v1/movies`;
 
       const response = await fetch(url, {
         method: 'GET',
@@ -183,7 +183,7 @@ const MovieRecommendations = () => {
 
   const addFeaturedToWatchlist = async () => {
     try {
-      await axios.post(`${API_URL}/api/watchlist/add`, { id: featured.id });
+      await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: featured.id });
       setMessage('Added to watchlist!');
     } catch (err) {
       setMessage(err.response?.data?.error || 'Error adding to watchlist');

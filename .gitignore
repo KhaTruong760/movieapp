@@ -24,7 +24,11 @@ Thumbs.db
 # Env
 .env
 .env.local
+CLAUDE.md
 
 
 # design
 design/
+
+# plan
+plan/

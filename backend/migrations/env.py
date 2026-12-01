@@ -9,8 +9,9 @@ from sqlalchemy import engine_from_config, pool
 # Make backend/ importable so we can pull in the app's metadata.
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from database import Base, DATABASE_URL  # noqa: E402
-import models  # noqa: E402,F401  (register models on Base.metadata)
+from app.config import settings  # noqa: E402
+from app.db import Base  # noqa: E402
+import app.models  # noqa: E402,F401  (register models on Base.metadata)
 
 config = context.config
 if config.config_file_name is not None:
@@ -18,7 +19,7 @@ if config.config_file_name is not None:
 logger = logging.getLogger("alembic.env")
 
 # Escape any '%' in the URL for ConfigParser interpolation.
-config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

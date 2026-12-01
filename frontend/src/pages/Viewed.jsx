@@ -39,17 +39,15 @@ function Viewed() {
     useEffect(() => {
         const fetchViewed = async () => {
             try {
-                 const response = await axios.get(`${API_URL}/api/viewed`);
+                const response = await axios.get(`${API_URL}/api/v1/viewed`);
                 setViewed(response.data);
 
-                // Ask the backend for the user's rating of every viewed movie
-                const ratingResponses = await Promise.all(
-                    response.data.map((movie) => axios.get(`${API_URL}/api/rating/${movie.movie_id}`))
-                );
+                // Each viewed movie already includes the user's rating (or null)
                 const loadedRatings = {};
-                ratingResponses.forEach((ratingResponse) => {
-                    const { movieID, userRating } = ratingResponse.data;
-                    if (userRating) loadedRatings[movieID] = userRating;
+                response.data.forEach((movie) => {
+                    if (movie.user_rating) {
+                        loadedRatings[movie.movie_id] = movie.user_rating;
+                    }
                 });
                 setRatings(loadedRatings);
             } catch (error) {
@@ -62,7 +60,7 @@ function Viewed() {
     }, []);
     const removeFromViewed = async (movie_id) => {
         try {
-            await axios.post(`${API_URL}/api/viewed/remove`, {id : movie_id});
+            await axios.post(`${API_URL}/api/v1/viewed/remove`, {id : movie_id});
             setViewed(viewed.filter((movie) => movie.movie_id !== movie_id))
             setMessage('Removed from Viewed!');
         } catch (error) {

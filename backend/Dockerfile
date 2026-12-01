@@ -12,4 +12,5 @@
   COPY . .
 
   EXPOSE 5000
-  CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "5000"]
+  # Apply migrations on boot (no-op if already at head), then start the API.
+  CMD ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 5000"]

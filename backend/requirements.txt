@@ -1,11 +1,14 @@
-  fastapi
-  uvicorn[standard]
-  sqlalchemy
-  mysql-connector-python
-  bcrypt
-  python-dotenv
-  requests
-  pandas
-  numpy
-  itsdangerous          # required by SessionMiddleware
-  alembic               # you have migrations/
+fastapi==0.115.12
+uvicorn[standard]==0.34.2
+sqlalchemy==2.0.40
+psycopg[binary]==3.2.9
+alembic==1.15.2
+pydantic==2.11.4
+pydantic-settings==2.9.1
+bcrypt==4.3.0
+itsdangerous==2.2.0
+python-dotenv==1.1.0
+requests==2.32.3
+pandas==2.2.3
+numpy==2.2.5
+scikit-learn==1.7.0
