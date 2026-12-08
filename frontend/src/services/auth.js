@@ -2,7 +2,7 @@
 import axios from 'axios';
 import { API_URL as BASE_URL } from './api';
 
-const API_URL = `${BASE_URL}/api`;
+const API_URL = `${BASE_URL}/api/v1`;
 
 // Configure axios to include credentials (cookies)
 axios.defaults.withCredentials = true;

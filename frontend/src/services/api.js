@@ -2,7 +2,7 @@
 // Temporary: week 3 moves all TMDB calls to the backend.
 const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
 const BASE_URL = "https://api.themoviedb.org/3";
-export const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5000";
+export const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 // Genres shown in the sidebar. The ids are TMDB's own genre ids.
 export const GENRES = [

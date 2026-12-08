@@ -21,7 +21,7 @@
         SECRET_KEY: ${SECRET_KEY}
         TMDB_API_KEY: ${TMDB_API_KEY}
       ports:
-        - "5000:5000"
+        - "8000:8000"
       depends_on:
         db:
           condition: service_healthy
@@ -34,7 +34,7 @@
       build:
         context: ./frontend
         args:
-          VITE_API_URL: http://localhost:5000
+          VITE_API_URL: http://localhost:8000
           VITE_TMDB_API_KEY: ${TMDB_API_KEY}
       ports:
         - "3000:80"
