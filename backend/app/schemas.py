@@ -5,6 +5,10 @@ class RegisterRequest(BaseModel):
     username: str
     email: str
     password: str
+    # Token from the Turnstile widget. It defaults to an empty string so a
+    # missing token gets the clear "CAPTCHA failed" error instead of the
+    # generic "Invalid request payload" one.
+    captcha_token: str = ""
 
 
 class LoginRequest(BaseModel):

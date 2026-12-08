@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Optional
 
 import requests
+
 from sqlalchemy.orm import Session
 
 from app.config import settings

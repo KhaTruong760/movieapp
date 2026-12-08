@@ -3,9 +3,11 @@ A Movie Website
 
 ## Running locally
 
-- Copy `.env.example` to `.env` and fill in real values (the backend refuses to start if `DATABASE_URL`, `SECRET_KEY` or `TMDB_API_KEY` is missing).
+- Copy `.env.example` to `.env` and fill in real values (the backend refuses to start if `DATABASE_URL`, `SECRET_KEY` or `TMDB_API_KEY` or `TURNSTILE_SECRET_KEY` is missing).
 - `docker compose up --build` starts Postgres, runs `alembic upgrade head` to create every table, then serves the API at `http://localhost:8000/api/v1` and the app at `http://localhost:3000`.
 - For `npm run dev`, copy `frontend/.env.example` to `frontend/.env.local`.
+- Only origins listed in `CORS_ORIGINS` may call the API with cookies (default: `http://localhost:5173` and `http://localhost:3000`). `/login` and `/register` are limited to 5 requests per minute per IP and return `429` after that.
+- `/register` requires a Cloudflare Turnstile CAPTCHA. `.env.example` ships Cloudflare's always-pass test keys for development; for production create a widget in the Cloudflare dashboard (Turnstile > Add widget) and set `TURNSTILE_SECRET_KEY` and `TURNSTILE_SITE_KEY` (or `VITE_TURNSTILE_SITE_KEY` in `frontend/.env.local` for `npm run dev`).
 
 ## Regenerating pickle files
 

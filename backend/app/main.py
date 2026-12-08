@@ -5,9 +5,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
+from app.rate_limit import limiter
 from app.routers import auth, library, movies, recommendations
 from app.services import recommender
 
@@ -36,16 +39,23 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 def create_app() -> FastAPI:
     app = FastAPI(lifespan=lifespan)
 
+    # The limiter must be stored on app.state so slowapi can find it.
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
     app.add_middleware(
         SessionMiddleware,
         secret_key=settings.SECRET_KEY,
         same_site="lax",
-        https_only=False,
+        https_only=settings.SESSION_HTTPS_ONLY,
     )
 
+    # Only the origins listed in settings may call the API with cookies.
+    # Requests from any other origin get no CORS headers, so the browser
+    # will not let that page read the response.
     app.add_middleware(
         CORSMiddleware,
-        allow_origin_regex=".*",
+        allow_origins=settings.get_cors_origins(),
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization"],

@@ -8,12 +8,13 @@ const API_URL = `${BASE_URL}/api/v1`;
 axios.defaults.withCredentials = true;
 
 export const authService = {
-  register: async (username, email, password) => {
+  register: async (username, email, password, captchaToken) => {
     try {
       const response = await axios.post(`${API_URL}/register`, {
         username,
         email,
-        password
+        password,
+        captcha_token: captchaToken
       });
       return response.data;
     } catch (error) {

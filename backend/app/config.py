@@ -29,5 +29,26 @@ class Settings(BaseSettings):
     SECRET_KEY: str
     TMDB_API_KEY: str
 
+    # Secret key for Cloudflare Turnstile, the CAPTCHA on the register page.
+    # The matching public site key goes in the frontend as VITE_TURNSTILE_SITE_KEY.
+    TURNSTILE_SECRET_KEY: str
+
+    # Comma-separated list of frontend origins that may call the API with
+    # cookies. The defaults cover the Vite dev server and the Docker frontend.
+    CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"
+
+    # When true, the browser only sends the session cookie over HTTPS.
+    # Keep it false for local http://localhost development, true in production.
+    SESSION_HTTPS_ONLY: bool = False
+
+    def get_cors_origins(self) -> list[str]:
+        """Turn the CORS_ORIGINS string into a clean list of origins."""
+        origins = []
+        for origin in self.CORS_ORIGINS.split(","):
+            origin = origin.strip()
+            if origin:
+                origins.append(origin)
+        return origins
+
 
 settings = Settings()

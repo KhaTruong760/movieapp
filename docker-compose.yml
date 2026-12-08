@@ -20,6 +20,7 @@
         DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
         SECRET_KEY: ${SECRET_KEY}
         TMDB_API_KEY: ${TMDB_API_KEY}
+        TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
       ports:
         - "8000:8000"
       depends_on:
@@ -36,6 +37,7 @@
         args:
           VITE_API_URL: http://localhost:8000
           VITE_TMDB_API_KEY: ${TMDB_API_KEY}
+          VITE_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY}
       ports:
         - "3000:80"
       depends_on:

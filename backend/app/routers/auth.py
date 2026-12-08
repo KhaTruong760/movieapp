@@ -1,13 +1,16 @@
 import bcrypt
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
+from slowapi.util import get_remote_address
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.dependencies import get_current_user
 from app.models import User
+from app.rate_limit import AUTH_RATE_LIMIT, limiter
 from app.schemas import LoginRequest, RegisterRequest
+from app.services.captcha import verify_turnstile_token
 
 router = APIRouter()
 
@@ -29,7 +32,17 @@ def register_form():
 
 
 @router.post("/register")
-def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+@limiter.limit(AUTH_RATE_LIMIT)
+def register(payload: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    # Check the CAPTCHA first, so bots are turned away before any database work.
+    client_ip = get_remote_address(request)
+    captcha_passed = verify_turnstile_token(payload.captcha_token, client_ip)
+    if not captcha_passed:
+        raise HTTPException(
+            status_code=400,
+            detail="CAPTCHA verification failed. Please try again.",
+        )
+
     if db.query(User).filter_by(username=payload.username).first():
         raise HTTPException(status_code=409, detail="Username already exists")
     if db.query(User).filter_by(email=payload.email).first():
@@ -51,6 +64,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
+@limiter.limit(AUTH_RATE_LIMIT)
 def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
     user = db.query(User).filter_by(username=payload.username).first()
     if not user or not bcrypt.checkpw(
