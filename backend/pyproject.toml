@@ -1,0 +1,15 @@
+# Tool configuration only. Dependencies still live in requirements*.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Puts the backend folder on the import path so tests can "import app"
+# when run with plain "pytest" (as CI does), not only "python -m pytest".
+pythonpath = ["."]
+# Lets tests and fixtures be plain "async def" functions without adding
+# @pytest.mark.asyncio to every one of them.
+asyncio_mode = "auto"
+# Each test gets its own fresh event loop, so no state leaks between tests.
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py312"

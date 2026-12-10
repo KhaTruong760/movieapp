@@ -1,0 +1,332 @@
+"""Shared test setup.
+
+pytest loads this file automatically before any test runs. Every fixture
+defined here can be used by any test just by naming it as a parameter.
+
+How the pieces fit together:
+
+    postgres_url        one real Postgres container for the whole test run,
+                        with the Alembic migrations applied
+    database_engine     a SQLAlchemy engine connected to that container
+    clean_database      empties every table after each test (autouse)
+    fake_external_*     replaces TMDB and Cloudflare with fakes (autouse)
+    app                 a fresh FastAPI app that uses the test database
+    client              an HTTP client that talks to that app in memory
+    registered_user     a user that already exists
+    logged_in_client    a client whose session cookie belongs to that user
+"""
+
+import os
+from pathlib import Path
+
+# The app reads its settings the moment app.config is imported, and refuses
+# to start if a required variable is missing. So these must be set before
+# any "from app..." import below.
+#
+# We set every value explicitly (instead of using the developer's .env file)
+# so the tests behave the same on every laptop and in CI. For example, if
+# someone has SESSION_HTTPS_ONLY=true in their .env, the session cookie would
+# never be sent over the plain http:// test client and login tests would fail.
+#
+# DATABASE_URL is only a placeholder: no test connects to it. The real test
+# database URL comes from the postgres_url fixture further down.
+os.environ["DATABASE_URL"] = "postgresql+psycopg://unused:unused@localhost:1/unused"
+os.environ["SECRET_KEY"] = "test-secret-key-not-used-anywhere-else"
+os.environ["TMDB_API_KEY"] = "test-tmdb-key"
+os.environ["TURNSTILE_SECRET_KEY"] = "test-turnstile-secret"
+os.environ["CORS_ORIGINS"] = "http://localhost:5173,http://localhost:3000"
+os.environ["SESSION_HTTPS_ONLY"] = "false"
+
+import numpy as np  
+import pandas as pd  
+import pytest  
+from alembic import command  
+from alembic.config import Config  
+from httpx import ASGITransport, AsyncClient  
+from sqlalchemy import create_engine, text  
+from sqlalchemy.orm import sessionmaker  
+from testcontainers.postgres import PostgresContainer  
+
+from app.config import settings  
+from app.db import Base, get_db  
+from app.main import create_app  
+from app.rate_limit import limiter  
+from app.routers import auth as auth_router  
+from app.routers import movies as movies_router  
+from app.routers import recommendations as recommendations_router  
+from app.services import recommender  
+from app.services import tmdb  
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+# Same image as docker-compose.yml, so tests run on the same Postgres
+# version (and extensions) as development and production.
+POSTGRES_IMAGE = "pgvector/pgvector:pg16"
+
+TEST_USERNAME = "alice"
+TEST_EMAIL = "alice@example.com"
+TEST_PASSWORD = "correct-horse-battery-staple"
+
+# A tiny pretend TMDB. The keys are TMDB movie ids that the tests use.
+# Any other id behaves like a movie TMDB does not know about.
+FAKE_TMDB_MOVIES = {
+    550: {
+        "title": "Fight Club",
+        "overview": "An insomniac office worker...",
+        "poster_path": "/fight-club.jpg",
+        "release_date": "1999-10-15",
+    },
+    603: {
+        "title": "The Matrix",
+        "overview": "A computer hacker learns...",
+        "poster_path": "/matrix.jpg",
+        "release_date": "1999-03-31",
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Database
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def postgres_url():
+    """Start one throwaway Postgres container for the whole test run.
+
+    scope="session" means this runs once, not once per test, because
+    starting a container takes a few seconds. The container is deleted
+    automatically when the "with" block ends after the last test.
+    """
+    with PostgresContainer(POSTGRES_IMAGE, driver="psycopg") as postgres:
+        database_url = postgres.get_connection_url()
+        run_migrations(database_url)
+        yield database_url
+
+
+def run_migrations(database_url):
+    """Build the schema with the real Alembic migrations.
+
+    We could call Base.metadata.create_all() instead, but then the tests
+    would never notice a broken or missing migration. Running the real
+    migrations means every test run also checks that the schema can be
+    built from zero, exactly like a fresh deploy does.
+    """
+    # migrations/env.py reads the database URL from settings, so point
+    # settings at the test container before running it.
+    settings.DATABASE_URL = database_url
+
+    alembic_config = Config(str(BACKEND_DIR / "alembic.ini"))
+    alembic_config.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+    command.upgrade(alembic_config, "head")
+
+
+@pytest.fixture(scope="session")
+def database_engine(postgres_url):
+    engine = create_engine(postgres_url)
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def session_factory(database_engine):
+    """Creates database sessions the same way app/db.py does, but for the test database."""
+    return sessionmaker(bind=database_engine, autoflush=False, autocommit=False)
+
+
+@pytest.fixture
+def db_session(session_factory):
+    """A database session for tests that want to look at rows directly.
+
+    Use it to check what the API really saved, for example "there is
+    exactly one user called alice", instead of trusting the response.
+    """
+    session = session_factory()
+    yield session
+    session.close()
+
+
+@pytest.fixture(autouse=True)
+def clean_database(database_engine):
+    """Empty every table after each test, so no test sees another test's data.
+
+    autouse=True means every test gets this without asking for it.
+    Everything after "yield" runs once the test has finished, even if it failed.
+    """
+    yield
+
+    table_names = []
+    for table in Base.metadata.sorted_tables:
+        table_names.append(table.name)
+    all_tables = ", ".join(table_names)
+
+    # RESTART IDENTITY resets auto-increment ids so every test starts from 1.
+    # CASCADE clears rows that point at each other through foreign keys.
+    with database_engine.begin() as connection:
+        connection.execute(text(f"TRUNCATE {all_tables} RESTART IDENTITY CASCADE"))
+
+
+# ---------------------------------------------------------------------------
+# Fakes for things outside our code
+# ---------------------------------------------------------------------------
+
+
+def fake_fetch_movie(movie_id):
+    return FAKE_TMDB_MOVIES.get(movie_id)
+
+
+def fake_fetch_poster(movie_id):
+    return f"https://image.example/poster-{movie_id}.jpg"
+
+
+def fake_verify_turnstile_token(token, client_ip):
+    return True
+
+
+@pytest.fixture(autouse=True)
+def fake_external_services(monkeypatch):
+    """Make sure no test ever calls TMDB or Cloudflare over the internet.
+
+    Real network calls would make the tests slow, flaky (they fail when
+    the network or the other service is down) and would need real API keys.
+
+    monkeypatch swaps a function for our fake during one test and puts the
+    original back afterwards, automatically.
+
+    Note where we patch: a module that did "from x import f" holds its own
+    reference to f, so we replace f in the module that USES it. Patching it
+    only in the module that defines it would not affect those routers.
+    """
+    # get_or_create_movie looks up fetch_movie in the tmdb module itself,
+    # so patching it there is enough.
+    monkeypatch.setattr(tmdb, "fetch_movie", fake_fetch_movie)
+
+    monkeypatch.setattr(movies_router, "fetch_poster", fake_fetch_poster)
+    monkeypatch.setattr(recommendations_router, "fetch_poster", fake_fetch_poster)
+    monkeypatch.setattr(auth_router, "verify_turnstile_token", fake_verify_turnstile_token)
+
+
+@pytest.fixture(autouse=True)
+def reset_rate_limits():
+    """Forget all request counts before each test.
+
+    The limiter keeps its counts in memory for the whole test run. Without
+    this, the sixth test that registers a user would get a 429.
+    """
+    limiter.reset()
+
+
+@pytest.fixture
+def fake_recommender_data(monkeypatch):
+    """Load a tiny hand-made dataset instead of the real pickle files.
+
+    The real files are large, are not in git and take a while to build.
+    Seven movies are enough to test the endpoint's logic, and because we
+    chose the similarity numbers ourselves we know the right answer.
+    """
+    movies = pd.DataFrame(
+        {
+            "id": [1, 2, 3, 4, 5, 6, 7],
+            "title": [
+                "The Matrix",
+                "The Matrix Reloaded",
+                "Inception",
+                "Blade Runner",
+                "Interstellar",
+                "Toy Story",
+                "Finding Nemo",
+            ],
+        }
+    )
+
+    # Row 0 is "The Matrix". Its scores against every movie, in order.
+    # Score 1.0 against itself, which the endpoint must skip.
+    similarity = np.array(
+        [
+            [1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.1],
+            [0.9, 1.0, 0.5, 0.5, 0.5, 0.1, 0.1],
+            [0.8, 0.5, 1.0, 0.5, 0.9, 0.1, 0.1],
+            [0.7, 0.5, 0.5, 1.0, 0.5, 0.1, 0.1],
+            [0.6, 0.5, 0.9, 0.5, 1.0, 0.1, 0.1],
+            [0.5, 0.1, 0.1, 0.1, 0.1, 1.0, 0.9],
+            [0.1, 0.1, 0.1, 0.1, 0.1, 0.9, 1.0],
+        ]
+    )
+
+    monkeypatch.setattr(recommender, "movies_df", movies)
+    monkeypatch.setattr(recommender, "similarity", similarity)
+    monkeypatch.setattr(recommender, "movies_list", movies["title"].values)
+
+
+# ---------------------------------------------------------------------------
+# App and HTTP clients
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def app(session_factory):
+    """A fresh app for each test, wired to the test database.
+
+    dependency_overrides tells FastAPI: wherever an endpoint asks for
+    get_db, call our function instead. The endpoint code does not change.
+    """
+    test_app = create_app()
+
+    def get_test_db():
+        session = session_factory()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    test_app.dependency_overrides[get_db] = get_test_db
+    return test_app
+
+
+@pytest.fixture
+async def client(app):
+    """An HTTP client that sends requests straight into the app, in memory.
+
+    No server is started and no port is opened. ASGITransport hands each
+    request directly to FastAPI. It also does not run the app's lifespan,
+    so the real pickle files are never loaded during tests.
+
+    The client remembers cookies between requests, just like a browser,
+    which is how the session cookie from /login reaches later requests.
+    """
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+        yield http_client
+
+
+@pytest.fixture
+async def registered_user(client):
+    """Create a user through the real /register endpoint.
+
+    Returns the plain-text details so tests can log in with them.
+    """
+    user_details = {
+        "username": TEST_USERNAME,
+        "email": TEST_EMAIL,
+        "password": TEST_PASSWORD,
+    }
+    request_body = dict(user_details)
+    request_body["captcha_token"] = "any-token-the-fake-accepts"
+
+    response = await client.post("/api/v1/register", json=request_body)
+    # If setup itself fails, stop here with a clear message instead of
+    # letting the test fail later for a confusing reason.
+    assert response.status_code == 201, response.text
+    return user_details
+
+
+@pytest.fixture
+async def logged_in_client(client, registered_user):
+    """The same client as `client`, but now holding a logged-in session cookie."""
+    login_body = {
+        "username": registered_user["username"],
+        "password": registered_user["password"],
+    }
+    response = await client.post("/api/v1/login", json=login_body)
+    assert response.status_code == 200, response.text
+    return client

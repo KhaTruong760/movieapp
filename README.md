@@ -1,4 +1,7 @@
 # movieapp
+
+[![CI](https://github.com/KhaTruong760/movieapp/actions/workflows/ci.yml/badge.svg)](https://github.com/KhaTruong760/movieapp/actions/workflows/ci.yml)
+
 A Movie Website
 
 ## Running locally
@@ -8,6 +11,20 @@ A Movie Website
 - For `npm run dev`, copy `frontend/.env.example` to `frontend/.env.local`.
 - Only origins listed in `CORS_ORIGINS` may call the API with cookies (default: `http://localhost:5173` and `http://localhost:3000`). `/login` and `/register` are limited to 5 requests per minute per IP and return `429` after that.
 - `/register` requires a Cloudflare Turnstile CAPTCHA. `.env.example` ships Cloudflare's always-pass test keys for development; for production create a widget in the Cloudflare dashboard (Turnstile > Add widget) and set `TURNSTILE_SECRET_KEY` and `TURNSTILE_SITE_KEY` (or `VITE_TURNSTILE_SITE_KEY` in `frontend/.env.local` for `npm run dev`).
+
+## Running tests
+
+The backend tests run against a real, throwaway Postgres container, so Docker must be running.
+
+```bash
+cd backend
+pip install -r requirements.txt -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+- Tests never touch your `.env`, your dev database, TMDB or Cloudflare: `tests/conftest.py` sets its own config and replaces outside services with fakes.
+- GitHub Actions (`.github/workflows/ci.yml`) runs `ruff check`, `pytest` and a `docker build` of both images on every push and pull request.
 
 ## Regenerating pickle files
 
