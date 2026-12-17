@@ -6,10 +6,10 @@ from sqlalchemy import and_
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_tmdb_client
 from app.models import Movie, MovieRating, User, Viewed, Watchlist
 from app.schemas import MovieIdBody, RatingUpdate
-from app.services.tmdb import get_or_create_movie
+from app.services.tmdb import TmdbClient, get_or_create_movie
 
 router = APIRouter()
 
@@ -30,15 +30,16 @@ def watchlist(current: User = Depends(get_current_user)):
 
 
 @router.post("/watchlist/add")
-def add_to_watchlist(
+async def add_to_watchlist(
     payload: MovieIdBody,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
 ):
     if not payload.id:
         raise HTTPException(status_code=400, detail="TMDB ID is required")
 
-    movie = get_or_create_movie(db, payload.id)
+    movie = await get_or_create_movie(db, tmdb_client, payload.id)
     if not movie:
         raise HTTPException(status_code=404, detail="Movie not found in TMDB")
 
@@ -99,17 +100,18 @@ def get_ratings(
 
 
 @router.post("/rating/update")
-def update_rating(
+async def update_rating(
     payload: RatingUpdate,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
 ):
     if payload.rating < 1 or payload.rating > 5:
         raise HTTPException(
             status_code=400, detail="Rating must be an integer between 1 and 5"
         )
 
-    movie = get_or_create_movie(db, payload.movieID)
+    movie = await get_or_create_movie(db, tmdb_client, payload.movieID)
     if not movie:
         raise HTTPException(status_code=404, detail="Movie not found in TMDB")
 
@@ -164,15 +166,16 @@ def viewed(
 
 
 @router.post("/viewed/add")
-def add_to_viewed(
+async def add_to_viewed(
     payload: MovieIdBody,
     db: Session = Depends(get_db),
     current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
 ):
     if not payload.id:
         raise HTTPException(status_code=400, detail="TMDB ID is required")
 
-    movie = get_or_create_movie(db, payload.id)
+    movie = await get_or_create_movie(db, tmdb_client, payload.id)
     if not movie:
         raise HTTPException(status_code=404, detail="Movie not found in TMDB")
 

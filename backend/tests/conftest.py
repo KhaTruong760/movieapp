@@ -9,8 +9,10 @@ How the pieces fit together:
                         with the Alembic migrations applied
     database_engine     a SQLAlchemy engine connected to that container
     clean_database      empties every table after each test (autouse)
-    fake_external_*     replaces TMDB and Cloudflare with fakes (autouse)
+    fake_tmdb_client    a pretend TMDB that never touches the internet
+    fake_external_*     replaces Cloudflare with a fake (autouse)
     app                 a fresh FastAPI app that uses the test database
+                        and the fake TMDB client
     client              an HTTP client that talks to that app in memory
     registered_user     a user that already exists
     logged_in_client    a client whose session cookie belongs to that user
@@ -49,13 +51,12 @@ from testcontainers.postgres import PostgresContainer
 
 from app.config import settings  
 from app.db import Base, get_db  
+from app.dependencies import get_tmdb_client  
 from app.main import create_app  
 from app.rate_limit import limiter  
 from app.routers import auth as auth_router  
-from app.routers import movies as movies_router  
-from app.routers import recommendations as recommendations_router  
 from app.services import recommender  
-from app.services import tmdb  
+from app.services.tmdb import TmdbError, TmdbNotFoundError  
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -171,12 +172,59 @@ def clean_database(database_engine):
 # ---------------------------------------------------------------------------
 
 
-def fake_fetch_movie(movie_id):
-    return FAKE_TMDB_MOVIES.get(movie_id)
+class FakeTmdbClient:
+    """Has the same methods as app.services.tmdb.TmdbClient, but no network.
+
+    Every call is written down in self.calls, so a test can check what the
+    API asked TMDB for. Set is_down = True to pretend TMDB is broken.
+    """
+
+    def __init__(self):
+        self.calls = []
+        self.is_down = False
+
+    def record_call(self, name, *arguments):
+        self.calls.append((name, *arguments))
+        if self.is_down:
+            raise TmdbError("pretend TMDB is down")
+
+    def fake_movie_list(self, page):
+        return {"page": page, "results": [{"id": 550, "title": "Fight Club"}]}
+
+    async def get_popular(self, page=1):
+        self.record_call("popular", page)
+        return self.fake_movie_list(page)
+
+    async def get_now_playing(self, page=1):
+        self.record_call("now_playing", page)
+        return self.fake_movie_list(page)
+
+    async def discover_by_genre(self, genre_id, page=1):
+        self.record_call("discover", genre_id, page)
+        return self.fake_movie_list(page)
+
+    async def search(self, query, page=1):
+        self.record_call("search", query, page)
+        return self.fake_movie_list(page)
+
+    async def get_movie(self, movie_id):
+        self.record_call("movie", movie_id)
+        if movie_id not in FAKE_TMDB_MOVIES:
+            raise TmdbNotFoundError(f"no movie {movie_id}")
+        return FAKE_TMDB_MOVIES[movie_id]
+
+    async def get_poster_url(self, movie_id):
+        return f"https://image.example/poster-{movie_id}.jpg"
 
 
-def fake_fetch_poster(movie_id):
-    return f"https://image.example/poster-{movie_id}.jpg"
+@pytest.fixture
+def fake_tmdb_client():
+    """A fresh pretend TMDB for each test.
+
+    The app fixture below plugs this same object into the app, so a test
+    that also asks for fake_tmdb_client can look at its calls or set is_down.
+    """
+    return FakeTmdbClient()
 
 
 def fake_verify_turnstile_token(token, client_ip):
@@ -185,24 +233,19 @@ def fake_verify_turnstile_token(token, client_ip):
 
 @pytest.fixture(autouse=True)
 def fake_external_services(monkeypatch):
-    """Make sure no test ever calls TMDB or Cloudflare over the internet.
+    """Make sure no test ever calls Cloudflare over the internet.
 
     Real network calls would make the tests slow, flaky (they fail when
     the network or the other service is down) and would need real API keys.
+    (TMDB is replaced differently: see fake_tmdb_client and the app fixture.)
 
     monkeypatch swaps a function for our fake during one test and puts the
     original back afterwards, automatically.
 
     Note where we patch: a module that did "from x import f" holds its own
     reference to f, so we replace f in the module that USES it. Patching it
-    only in the module that defines it would not affect those routers.
+    only in the module that defines it would not affect that router.
     """
-    # get_or_create_movie looks up fetch_movie in the tmdb module itself,
-    # so patching it there is enough.
-    monkeypatch.setattr(tmdb, "fetch_movie", fake_fetch_movie)
-
-    monkeypatch.setattr(movies_router, "fetch_poster", fake_fetch_poster)
-    monkeypatch.setattr(recommendations_router, "fetch_poster", fake_fetch_poster)
     monkeypatch.setattr(auth_router, "verify_turnstile_token", fake_verify_turnstile_token)
 
 
@@ -264,11 +307,12 @@ def fake_recommender_data(monkeypatch):
 
 
 @pytest.fixture
-def app(session_factory):
-    """A fresh app for each test, wired to the test database.
+def app(session_factory, fake_tmdb_client):
+    """A fresh app for each test, wired to the test database and the fake TMDB.
 
     dependency_overrides tells FastAPI: wherever an endpoint asks for
     get_db, call our function instead. The endpoint code does not change.
+    The same trick replaces the real TMDB client with the fake one.
     """
     test_app = create_app()
 
@@ -279,7 +323,11 @@ def app(session_factory):
         finally:
             session.close()
 
+    def get_fake_tmdb_client():
+        return fake_tmdb_client
+
     test_app.dependency_overrides[get_db] = get_test_db
+    test_app.dependency_overrides[get_tmdb_client] = get_fake_tmdb_client
     return test_app
 
 

@@ -1,10 +1,10 @@
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_tmdb_client
 from app.models import User
 from app.services import recommender
-from app.services.tmdb import fetch_poster
+from app.services.tmdb import TmdbClient
 
 router = APIRouter()
 
@@ -26,8 +26,10 @@ def get_movies_list(search: str = ""):
 
 
 @router.get("/movie/{movie_title}")
-def get_movie_details(
-    movie_title: str, current: User = Depends(get_current_user)
+async def get_movie_details(
+    movie_title: str,
+    current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
 ):
     if recommender.movies_df is None:
         raise HTTPException(status_code=500, detail="Movie data not available")
@@ -40,7 +42,7 @@ def get_movie_details(
     details = {"title": movie["title"]}
     if "id" in movie and pd.notna(movie["id"]):
         details["id"] = int(movie["id"])
-        poster_url = fetch_poster(details["id"])
+        poster_url = await tmdb_client.get_poster_url(details["id"])
         if poster_url:
             details["poster"] = poster_url
 

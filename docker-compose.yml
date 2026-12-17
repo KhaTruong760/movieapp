@@ -36,7 +36,6 @@
         context: ./frontend
         args:
           VITE_API_URL: http://localhost:8000
-          VITE_TMDB_API_KEY: ${TMDB_API_KEY}
           VITE_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY}
       ports:
         - "3000:80"

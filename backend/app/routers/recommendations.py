@@ -3,18 +3,19 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.dependencies import get_current_user
+from app.dependencies import get_current_user, get_tmdb_client
 from app.models import User
 from app.services import recommender
-from app.services.tmdb import fetch_poster
+from app.services.tmdb import TmdbClient
 
 router = APIRouter()
 
 
 @router.get("/recommendations")
-def recommend(
+async def recommend(
     movie: Optional[str] = None,
     current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
 ):
     if recommender.movies_df is None or recommender.similarity is None:
         raise HTTPException(
@@ -63,7 +64,9 @@ def recommend(
             }
             if movie_id:
                 rec["id"] = int(movie_id)
-                poster_url = fetch_poster(movie_id)
+                # One poster at a time for now. Week 3 step 8 fetches all
+                # five at once with asyncio.gather.
+                poster_url = await tmdb_client.get_poster_url(int(movie_id))
                 if poster_url:
                     rec["poster"] = poster_url
             recommendations.append(rec)

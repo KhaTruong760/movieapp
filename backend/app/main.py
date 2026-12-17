@@ -11,18 +11,22 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
 from app.rate_limit import limiter
-from app.routers import auth, library, movies, recommendations
+from app.routers import auth, library, movies, recommendations, tmdb
 from app.services import recommender
+from app.services.tmdb import TmdbClient, TmdbError, TmdbNotFoundError
 
 API_PREFIX = "/api/v1"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: load the expensive recommender data once.
+    # Startup: load the expensive recommender data once, and create the one
+    # TMDB client that every request shares.
     recommender.load_recommender_data()
+    app.state.tmdb_client = TmdbClient(api_key=settings.TMDB_API_KEY)
     yield
-    # Shutdown: release it.
+    # Shutdown: release them.
+    await app.state.tmdb_client.close()
     recommender.unload_recommender_data()
 
 
@@ -34,6 +38,20 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
 
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     return JSONResponse({"error": "Invalid request payload"}, status_code=400)
+
+
+# Any endpoint can let a TMDB error bubble up; these turn it into a response.
+# FastAPI picks the most specific handler, so a TmdbNotFoundError uses the
+# 404 handler even though it is also a TmdbError.
+async def tmdb_not_found_handler(request: Request, exc: TmdbNotFoundError):
+    return JSONResponse({"error": "Movie not found"}, status_code=404)
+
+
+async def tmdb_error_handler(request: Request, exc: TmdbError):
+    # 502 Bad Gateway means "the server we depend on failed", which tells
+    # the frontend the problem is not in its request.
+    print(f"TMDB error: {exc}")
+    return JSONResponse({"error": "Movie service is unavailable, please try again"}, status_code=502)
 
 
 def create_app() -> FastAPI:
@@ -64,11 +82,14 @@ def create_app() -> FastAPI:
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(TmdbNotFoundError, tmdb_not_found_handler)
+    app.add_exception_handler(TmdbError, tmdb_error_handler)
 
     app.include_router(auth.router, prefix=API_PREFIX)
     app.include_router(library.router, prefix=API_PREFIX)
     app.include_router(recommendations.router, prefix=API_PREFIX)
     app.include_router(movies.router, prefix=API_PREFIX)
+    app.include_router(tmdb.router, prefix=API_PREFIX)
 
     return app
 
