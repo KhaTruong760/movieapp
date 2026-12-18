@@ -7,8 +7,8 @@ import { API_URL } from "../services/api";
 
 function MovieDetailModal({ movie, onClose }) {
     const { isFavorite, addToFavorites, removeFromFavorites } = useMovieContext();
-    const favorite = isFavorite(movie.id);
     const movieId = movie.id || movie.movie_id;
+    const favorite = isFavorite(movieId);
 
     useEffect(() => {
         const onKey = (e) => { if (e.key === "Escape") onClose(); };
@@ -22,7 +22,7 @@ function MovieDetailModal({ movie, onClose }) {
     }, [onClose]);
 
     const toggleFavorite = () => {
-        if (favorite) removeFromFavorites(movie.id);
+        if (favorite) removeFromFavorites(movieId);
         else addToFavorites(movie);
     };
 

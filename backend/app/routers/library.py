@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.dependencies import get_current_user, get_tmdb_client
-from app.models import Movie, MovieRating, User, Viewed, Watchlist
+from app.models import Favorite, Movie, MovieRating, User, Viewed, Watchlist
 from app.schemas import MovieIdBody, RatingUpdate
 from app.services.tmdb import TmdbClient, get_or_create_movie
 
@@ -212,3 +212,67 @@ def remove_from_viewed(
     db.delete(entry)
     db.commit()
     return {"message": "Movie removed from viewed"}
+
+
+@router.get("/favorites")
+def favorites(
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+):
+    movies = (
+        db.query(Movie)
+        .join(Favorite, Favorite.movie_id == Movie.id)
+        .filter(Favorite.user_id == current.id)
+        .order_by(Favorite.added_at)
+        .all()
+    )
+    return [movie_to_dict(m) for m in movies]
+
+
+@router.post("/favorites/add")
+async def add_to_favorites(
+    payload: MovieIdBody,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
+):
+    if not payload.id:
+        raise HTTPException(status_code=400, detail="TMDB ID is required")
+
+    movie = await get_or_create_movie(db, tmdb_client, payload.id)
+    if not movie:
+        raise HTTPException(status_code=404, detail="Movie not found in TMDB")
+
+    existing = (
+        db.query(Favorite)
+        .filter_by(user_id=current.id, movie_id=payload.id)
+        .first()
+    )
+    if existing:
+        return {"message": "Movie already in favorites"}
+
+    db.add(Favorite(user_id=current.id, movie_id=payload.id))
+    db.commit()
+    return JSONResponse({"message": "Movie added to favorites"}, status_code=201)
+
+
+@router.post("/favorites/remove")
+def remove_from_favorites(
+    payload: MovieIdBody,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+):
+    if not payload.id:
+        raise HTTPException(status_code=400, detail="TMDB ID is required")
+
+    entry = (
+        db.query(Favorite)
+        .filter_by(user_id=current.id, movie_id=payload.id)
+        .first()
+    )
+    if not entry:
+        raise HTTPException(status_code=404, detail="Movie not in favorites")
+
+    db.delete(entry)
+    db.commit()
+    return {"message": "Movie removed from favorites"}

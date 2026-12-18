@@ -11,7 +11,6 @@ import { API_URL } from "../services/api"
 // for example "Remove from watchlist". Each item is { label, onClick }.
 function MovieCard({ movie, extraMenuItems = [] }) {
     const { isFavorite, addToFavorites, removeFromFavorites } = useMovieContext()
-    const favorite = isFavorite(movie.id)
     const [imgLoaded, setImgLoaded] = useState(false)
     const [imgError, setImgError] = useState(false)
     const [modalOpen, setModalOpen] = useState(false)
@@ -19,6 +18,7 @@ function MovieCard({ movie, extraMenuItems = [] }) {
     const menuRef = useRef(null)
 
     const movieId = movie.id || movie.movie_id
+    const favorite = isFavorite(movieId)
 
     // Close the "..." menu when clicking anywhere else on the page
     useEffect(() => {
@@ -42,7 +42,7 @@ function MovieCard({ movie, extraMenuItems = [] }) {
     }
 
     const toggleFavorite = () => {
-        if (favorite) removeFromFavorites(movie.id)
+        if (favorite) removeFromFavorites(movieId)
         else addToFavorites(movie)
     }
 

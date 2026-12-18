@@ -1,12 +1,14 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { authService } from '../services/auth';
+import { useMovieContext } from '../context/MovieContext';
 
 function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const navigate = useNavigate();
+  const { loadFavorites } = useMovieContext();
   const navRegister = () => {
     navigate('/register');
   }
@@ -17,6 +19,7 @@ function Login() {
 
     try {
       await authService.login(username, password);
+      await loadFavorites();
       navigate('/');
     } catch (err) {
       setError(err.error || 'Login failed. Please try again.');
