@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # The matching public site key goes in the frontend as VITE_TURNSTILE_SITE_KEY.
     TURNSTILE_SECRET_KEY: str
 
+    # Where the Redis cache lives. The default suits a backend running on
+    # your laptop with the compose Redis; docker-compose sets its own value.
+    # Not required: if Redis is unreachable the API still works, uncached.
+    REDIS_URL: str = "redis://localhost:6379/0"
+
     # Comma-separated list of frontend origins that may call the API with
     # cookies. The defaults cover the Vite dev server and the Docker frontend.
     CORS_ORIGINS: str = "http://localhost:5173,http://localhost:3000"

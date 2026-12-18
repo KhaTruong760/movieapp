@@ -10,6 +10,7 @@ A Movie Website
 - `docker compose up --build` starts Postgres, runs `alembic upgrade head` to create every table, then serves the API at `http://localhost:8000/api/v1` and the app at `http://localhost:3000`.
 - For `npm run dev`, copy `frontend/.env.example` to `frontend/.env.local`.
 - The browser never calls TMDB directly. The frontend uses the backend's `/api/v1/tmdb/{popular,now_playing,discover,search,movie/{id}}` routes, so the TMDB key only exists on the server. Calls to TMDB time out after 3 seconds and timeouts or 5xx errors are retried up to 3 attempts; if TMDB still fails the API returns `502`.
+- TMDB answers are cached in Redis (the `redis` service in `docker-compose.yml`): lists for 10 minutes, searches for 1 hour, movie details for 24 hours, poster URLs for 7 days. Every `/tmdb/...` response has an `X-Cache: HIT` or `MISS` header. If Redis is down the API keeps working, uncached.
 - Only origins listed in `CORS_ORIGINS` may call the API with cookies (default: `http://localhost:5173` and `http://localhost:3000`). `/login` and `/register` are limited to 5 requests per minute per IP and return `429` after that.
 - `/register` requires a Cloudflare Turnstile CAPTCHA. `.env.example` ships Cloudflare's always-pass test keys for development; for production create a widget in the Cloudflare dashboard (Turnstile > Add widget) and set `TURNSTILE_SECRET_KEY` and `TURNSTILE_SITE_KEY` (or `VITE_TURNSTILE_SITE_KEY` in `frontend/.env.local` for `npm run dev`).
 

@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import User
+from app.services.cache import MovieCache
 from app.services.tmdb import TmdbClient
 
 
@@ -23,3 +24,12 @@ def get_tmdb_client(request: Request) -> TmdbClient:
     it directly, so tests can swap in a fake with dependency_overrides.
     """
     return request.app.state.tmdb_client
+
+
+def get_movie_cache(request: Request) -> MovieCache:
+    """Hand an endpoint the one shared MovieCache created at startup.
+
+    Works the same way as get_tmdb_client, so tests can swap in a cache
+    backed by a fake, in-memory Redis.
+    """
+    return request.app.state.movie_cache

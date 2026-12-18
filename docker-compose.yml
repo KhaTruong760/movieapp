@@ -14,6 +14,20 @@
         interval: 5s
         retries: 10
 
+    # Cache for TMDB answers (see backend/app/services/cache.py).
+    redis:
+      image: redis:7-alpine
+      # Cap memory at 64 MB. When full, Redis drops the least recently used
+      # key that has an expiry time ("volatile-lru"). Every cache entry has
+      # one; keys without one (job queues, from week 4) are never dropped.
+      command: redis-server --maxmemory 64mb --maxmemory-policy volatile-lru
+      ports:
+        - "6379:6379"
+      healthcheck:
+        test: ["CMD", "redis-cli", "ping"]
+        interval: 5s
+        retries: 10
+
     backend:
       build: ./backend
       environment:
@@ -21,10 +35,13 @@
         SECRET_KEY: ${SECRET_KEY}
         TMDB_API_KEY: ${TMDB_API_KEY}
         TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
+        REDIS_URL: redis://redis:6379/0
       ports:
         - "8000:8000"
       depends_on:
         db:
+          condition: service_healthy
+        redis:
           condition: service_healthy
       # Optional: keep the big pickles outside the image
       # volumes:

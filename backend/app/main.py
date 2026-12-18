@@ -13,6 +13,7 @@ from app.config import settings
 from app.rate_limit import limiter
 from app.routers import auth, library, movies, recommendations, tmdb
 from app.services import recommender
+from app.services.cache import MovieCache
 from app.services.tmdb import TmdbClient, TmdbError, TmdbNotFoundError
 
 API_PREFIX = "/api/v1"
@@ -21,11 +22,15 @@ API_PREFIX = "/api/v1"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup: load the expensive recommender data once, and create the one
-    # TMDB client that every request shares.
+    # TMDB client and the one Redis cache that every request shares.
     recommender.load_recommender_data()
     app.state.tmdb_client = TmdbClient(api_key=settings.TMDB_API_KEY)
+    # This does not connect yet: redis-py connects on the first command.
+    # So the app still starts when Redis is down, it just runs uncached.
+    app.state.movie_cache = MovieCache.from_url(settings.REDIS_URL)
     yield
     # Shutdown: release them.
+    await app.state.movie_cache.close()
     await app.state.tmdb_client.close()
     recommender.unload_recommender_data()
 
@@ -77,7 +82,9 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "Authorization"],
-        expose_headers=["Content-Type", "Authorization"],
+        # X-Cache is listed so frontend code may read it too (the network
+        # tab shows it either way).
+        expose_headers=["Content-Type", "Authorization", "X-Cache"],
     )
 
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)

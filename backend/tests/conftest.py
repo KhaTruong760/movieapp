@@ -10,9 +10,11 @@ How the pieces fit together:
     database_engine     a SQLAlchemy engine connected to that container
     clean_database      empties every table after each test (autouse)
     fake_tmdb_client    a pretend TMDB that never touches the internet
+    fake_redis_server   a pretend Redis that lives in memory
+    movie_cache         the app's cache, stored in that pretend Redis
     fake_external_*     replaces Cloudflare with a fake (autouse)
     app                 a fresh FastAPI app that uses the test database
-                        and the fake TMDB client
+                        and the fake TMDB client and cache
     client              an HTTP client that talks to that app in memory
     registered_user     a user that already exists
     logged_in_client    a client whose session cookie belongs to that user
@@ -42,6 +44,7 @@ os.environ["SESSION_HTTPS_ONLY"] = "false"
 import numpy as np  
 import pandas as pd  
 import pytest  
+from fakeredis import FakeAsyncRedis, FakeServer  
 from alembic import command  
 from alembic.config import Config  
 from httpx import ASGITransport, AsyncClient  
@@ -51,11 +54,12 @@ from testcontainers.postgres import PostgresContainer
 
 from app.config import settings  
 from app.db import Base, get_db  
-from app.dependencies import get_tmdb_client  
+from app.dependencies import get_movie_cache, get_tmdb_client  
 from app.main import create_app  
 from app.rate_limit import limiter  
 from app.routers import auth as auth_router  
 from app.services import recommender  
+from app.services.cache import MovieCache  
 from app.services.tmdb import TmdbError, TmdbNotFoundError  
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -214,6 +218,9 @@ class FakeTmdbClient:
         return FAKE_TMDB_MOVIES[movie_id]
 
     async def get_poster_url(self, movie_id):
+        # Recorded, but never raises: the real get_poster_url returns None
+        # on failure instead of raising.
+        self.calls.append(("poster", movie_id))
         return f"https://image.example/poster-{movie_id}.jpg"
 
 
@@ -225,6 +232,29 @@ def fake_tmdb_client():
     that also asks for fake_tmdb_client can look at its calls or set is_down.
     """
     return FakeTmdbClient()
+
+
+@pytest.fixture
+def fake_redis_server():
+    """A pretend Redis server, empty at the start of every test.
+
+    fakeredis behaves like real Redis (including keys that expire) but
+    keeps everything in this Python process, so no Redis has to be running.
+    A test can set fake_redis_server.connected = False to pretend Redis is down.
+    """
+    return FakeServer()
+
+
+@pytest.fixture
+def fake_redis(fake_redis_server):
+    """A Redis client for the pretend server. Tests use it to look inside the cache."""
+    return FakeAsyncRedis(server=fake_redis_server)
+
+
+@pytest.fixture
+def movie_cache(fake_redis):
+    """The real MovieCache code, storing its data in the pretend Redis."""
+    return MovieCache(fake_redis)
 
 
 def fake_verify_turnstile_token(token, client_ip):
@@ -307,12 +337,12 @@ def fake_recommender_data(monkeypatch):
 
 
 @pytest.fixture
-def app(session_factory, fake_tmdb_client):
-    """A fresh app for each test, wired to the test database and the fake TMDB.
+def app(session_factory, fake_tmdb_client, movie_cache):
+    """A fresh app for each test, wired to the test database, the fake TMDB and the fake Redis.
 
     dependency_overrides tells FastAPI: wherever an endpoint asks for
     get_db, call our function instead. The endpoint code does not change.
-    The same trick replaces the real TMDB client with the fake one.
+    The same trick replaces the real TMDB client and cache with test ones.
     """
     test_app = create_app()
 
@@ -327,7 +357,11 @@ def app(session_factory, fake_tmdb_client):
         return fake_tmdb_client
 
     test_app.dependency_overrides[get_db] = get_test_db
+    def get_test_movie_cache():
+        return movie_cache
+
     test_app.dependency_overrides[get_tmdb_client] = get_fake_tmdb_client
+    test_app.dependency_overrides[get_movie_cache] = get_test_movie_cache
     return test_app
 
 
