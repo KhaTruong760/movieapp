@@ -5,7 +5,11 @@ fake_tmdb_client.calls shows how often "TMDB" was really asked: a HIT must
 not add a call, a MISS must add exactly one.
 """
 
+import json
+import time
+
 from app.services.cache import (
+    KEEP_STALE_FOR,
     MOVIE_DETAILS_TTL,
     POPULAR_TTL,
     POSTER_TTL,
@@ -61,11 +65,19 @@ async def test_each_route_uses_its_own_ttl(client, fake_redis):
     await client.get(f"/api/v1/tmdb/movie/{FIGHT_CLUB_ID}")
 
     # ttl() asks Redis how many seconds are left before it deletes the key.
+    # Redis keeps each entry for its TTL plus the stale period.
     popular_seconds_left = await fake_redis.ttl(make_cache_key("popular", "page=1"))
     details_seconds_left = await fake_redis.ttl(make_cache_key("movie", FIGHT_CLUB_ID))
 
-    assert POPULAR_TTL - TTL_SLACK_SECONDS <= popular_seconds_left <= POPULAR_TTL
-    assert MOVIE_DETAILS_TTL - TTL_SLACK_SECONDS <= details_seconds_left <= MOVIE_DETAILS_TTL
+    popular_kept_for = POPULAR_TTL + KEEP_STALE_FOR
+    details_kept_for = MOVIE_DETAILS_TTL + KEEP_STALE_FOR
+    assert popular_kept_for - TTL_SLACK_SECONDS <= popular_seconds_left <= popular_kept_for
+    assert details_kept_for - TTL_SLACK_SECONDS <= details_seconds_left <= details_kept_for
+
+    # The end of the fresh period is saved inside the entry itself.
+    saved_entry = json.loads(await fake_redis.get(make_cache_key("popular", "page=1")))
+    seconds_still_fresh = saved_entry["fresh_until"] - time.time()
+    assert POPULAR_TTL - TTL_SLACK_SECONDS <= seconds_still_fresh <= POPULAR_TTL
 
 
 async def test_a_tmdb_failure_is_not_cached(client, fake_tmdb_client):

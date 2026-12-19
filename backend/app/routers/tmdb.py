@@ -8,11 +8,13 @@ Each route passes TMDB's JSON through unchanged, so the frontend gets the
 same shape it got before (for example {"results": [...]} for lists).
 
 Every answer is cached in Redis (see app/services/cache.py). The X-Cache
-response header says where the answer came from: HIT means Redis, MISS
-means we had to ask TMDB. You can see it in the browser's network tab.
+response header says where the answer came from: HIT means a fresh copy
+from Redis, STALE means an older copy from Redis (a fresh one is being
+fetched in the background), MISS means we had to ask TMDB. You can see it
+in the browser's network tab.
 
 Errors are handled in app/main.py: TmdbNotFoundError becomes a 404 and
-any other TmdbError becomes a 502.
+any other TmdbError (including an open circuit breaker) becomes a 502.
 """
 
 from fastapi import APIRouter, Depends, Query, Response
