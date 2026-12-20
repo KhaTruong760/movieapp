@@ -12,14 +12,16 @@ How the pieces fit together:
     fake_tmdb_client    a pretend TMDB that never touches the internet
     fake_redis_server   a pretend Redis that lives in memory
     movie_cache         the app's cache, stored in that pretend Redis
+    local_catalogue     a three-movie stand-in for the 10k movie CSV
     fake_external_*     replaces Cloudflare with a fake (autouse)
-    app                 a fresh FastAPI app that uses the test database
-                        and the fake TMDB client and cache
+    app                 a fresh FastAPI app that uses the test database,
+                        the fake TMDB client and cache, and the small catalogue
     client              an HTTP client that talks to that app in memory
     registered_user     a user that already exists
     logged_in_client    a client whose session cookie belongs to that user
 """
 
+import csv
 import os
 from pathlib import Path
 
@@ -54,12 +56,13 @@ from testcontainers.postgres import PostgresContainer
 
 from app.config import settings  
 from app.db import Base, get_db  
-from app.dependencies import get_movie_cache, get_tmdb_client  
+from app.dependencies import get_local_catalogue, get_movie_cache, get_tmdb_client  
 from app.main import create_app  
 from app.rate_limit import limiter  
 from app.routers import auth as auth_router  
 from app.services import recommender  
 from app.services.cache import MovieCache  
+from app.services.local_catalogue import LocalCatalogue  
 from app.services.tmdb import TmdbError, TmdbNotFoundError  
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -257,6 +260,65 @@ def movie_cache(fake_redis):
     return MovieCache(fake_redis)
 
 
+# A tiny stand-in for top10K-TMDB-movies.csv, with the same columns.
+# Every value is text, just like in a real CSV file.
+LOCAL_CATALOGUE_ROWS = [
+    {
+        "id": "550",
+        "title": "Fight Club",
+        "genre": "Drama",
+        "original_language": "en",
+        "overview": "An insomniac office worker...",
+        "popularity": "60.5",
+        "release_date": "1999-10-15",
+        "vote_average": "8.4",
+        "vote_count": "25000",
+    },
+    {
+        "id": "603",
+        "title": "The Matrix",
+        "genre": "Action,Science Fiction",
+        "original_language": "en",
+        "overview": "A computer hacker learns...",
+        "popularity": "80.1",
+        "release_date": "1999-03-31",
+        "vote_average": "8.2",
+        "vote_count": "22000",
+    },
+    {
+        "id": "862",
+        "title": "Toy Story",
+        "genre": "Animation,Comedy,Family",
+        "original_language": "en",
+        "overview": "Led by Woody, Andy's toys live happily...",
+        "popularity": "40.0",
+        "release_date": "1995-10-30",
+        "vote_average": "8.0",
+        "vote_count": "16000",
+    },
+]
+
+
+@pytest.fixture
+def local_catalogue(tmp_path):
+    """A LocalCatalogue loaded from a three-movie CSV, written to a temporary folder.
+
+    Writing a real file (instead of building the catalogue directly) means
+    the tests also check the code that reads and converts the CSV.
+    tmp_path is a pytest fixture: an empty folder that is deleted later.
+    """
+    csv_path = tmp_path / "movies.csv"
+    column_names = list(LOCAL_CATALOGUE_ROWS[0].keys())
+
+    with open(csv_path, "w", newline="", encoding="utf-8") as csv_file:
+        writer = csv.DictWriter(csv_file, fieldnames=column_names)
+        writer.writeheader()
+        for row in LOCAL_CATALOGUE_ROWS:
+            writer.writerow(row)
+
+    return LocalCatalogue.from_csv_file(csv_path)
+
+
 def fake_verify_turnstile_token(token, client_ip):
     return True
 
@@ -337,12 +399,14 @@ def fake_recommender_data(monkeypatch):
 
 
 @pytest.fixture
-def app(session_factory, fake_tmdb_client, movie_cache):
-    """A fresh app for each test, wired to the test database, the fake TMDB and the fake Redis.
+def app(session_factory, fake_tmdb_client, movie_cache, local_catalogue):
+    """A fresh app for each test, wired to the test database, the fake TMDB,
+    the fake Redis and the small local catalogue.
 
     dependency_overrides tells FastAPI: wherever an endpoint asks for
     get_db, call our function instead. The endpoint code does not change.
-    The same trick replaces the real TMDB client and cache with test ones.
+    The same trick replaces the real TMDB client, cache and catalogue
+    with test ones.
     """
     test_app = create_app()
 
@@ -356,12 +420,16 @@ def app(session_factory, fake_tmdb_client, movie_cache):
     def get_fake_tmdb_client():
         return fake_tmdb_client
 
-    test_app.dependency_overrides[get_db] = get_test_db
     def get_test_movie_cache():
         return movie_cache
 
+    def get_test_local_catalogue():
+        return local_catalogue
+
+    test_app.dependency_overrides[get_db] = get_test_db
     test_app.dependency_overrides[get_tmdb_client] = get_fake_tmdb_client
     test_app.dependency_overrides[get_movie_cache] = get_test_movie_cache
+    test_app.dependency_overrides[get_local_catalogue] = get_test_local_catalogue
     return test_app
 
 

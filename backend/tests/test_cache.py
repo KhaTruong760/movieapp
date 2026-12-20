@@ -87,10 +87,12 @@ async def test_a_tmdb_failure_is_not_cached(client, fake_tmdb_client):
     fake_tmdb_client.is_down = False
     next_response = await client.get("/api/v1/tmdb/popular")
 
-    assert failed_response.status_code == 502
-    # TMDB was asked again instead of the error being replayed from the cache.
+    # During the outage the answer came from local data (see test_local_fallback.py).
+    assert failed_response.json()["degraded"] is True
+    # TMDB was asked again instead of the outage answer being replayed from the cache.
     assert next_response.status_code == 200
     assert next_response.headers["X-Cache"] == "MISS"
+    assert "degraded" not in next_response.json()
 
 
 async def test_not_found_is_not_cached(client, fake_tmdb_client):

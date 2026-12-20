@@ -4,7 +4,6 @@
   .env
   .DS_Store
   recommender.ipynb
-  top10K-TMDB-movies.csv
   tests/
   pyproject.toml
   requirements-dev.txt

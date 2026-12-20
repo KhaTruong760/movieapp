@@ -14,6 +14,7 @@ from app.rate_limit import limiter
 from app.routers import auth, library, movies, recommendations, tmdb
 from app.services import recommender
 from app.services.cache import MovieCache
+from app.services.local_catalogue import CATALOGUE_CSV_PATH, LocalCatalogue
 from app.services.tmdb import TmdbClient, TmdbError, TmdbNotFoundError
 
 API_PREFIX = "/api/v1"
@@ -28,6 +29,9 @@ async def lifespan(app: FastAPI):
     # This does not connect yet: redis-py connects on the first command.
     # So the app still starts when Redis is down, it just runs uncached.
     app.state.movie_cache = MovieCache.from_url(settings.REDIS_URL)
+    # Our own copy of 10,000 movies, used only when TMDB and Redis both
+    # have no answer (see app/services/local_catalogue.py).
+    app.state.local_catalogue = LocalCatalogue.from_csv_file(CATALOGUE_CSV_PATH)
     yield
     # Shutdown: release them.
     await app.state.movie_cache.close()

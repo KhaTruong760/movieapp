@@ -66,10 +66,14 @@ async def test_unknown_movie_returns_404(client):
     assert response.json() == {"error": "Movie not found"}
 
 
-async def test_tmdb_outage_returns_502(client, fake_tmdb_client):
+async def test_tmdb_outage_returns_502_when_no_local_data_has_the_movie(
+    client, fake_tmdb_client
+):
+    # Lists fall back to local data during an outage (see
+    # test_local_fallback.py), but a movie we have no copy of cannot.
     fake_tmdb_client.is_down = True
 
-    response = await client.get("/api/v1/tmdb/popular")
+    response = await client.get(f"/api/v1/tmdb/movie/{UNKNOWN_MOVIE_ID}")
 
     assert response.status_code == 502
     assert "error" in response.json()
