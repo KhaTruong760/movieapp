@@ -1,16 +1,24 @@
 import "../css/MovieCard.css"
 import { useMovieContext } from "../context/MovieContext"
-import axios from "axios"
 import { useState, useEffect, useRef } from "react"
-import { FiMoreHorizontal, FiStar } from "react-icons/fi"
+import { FiMoreHorizontal, FiStar, FiEye, FiHeart, FiPlus, FiCheck } from "react-icons/fi"
 import MovieDetailModal from "./MovieDetailModal"
-import { API_URL } from "../services/api"
 
 // A poster card with a "..." menu in the corner and the title + rating below.
 // extraMenuItems lets a page add its own actions to the menu,
 // for example "Remove from watchlist". Each item is { label, onClick }.
 function MovieCard({ movie, extraMenuItems = [] }) {
-    const { isFavorite, addToFavorites, removeFromFavorites } = useMovieContext()
+    const {
+        isFavorite,
+        addToFavorites,
+        removeFromFavorites,
+        isInWatchlist,
+        addToWatchlist,
+        removeFromWatchlist,
+        isViewed,
+        addToViewed,
+        removeFromViewed,
+    } = useMovieContext()
     const [imgLoaded, setImgLoaded] = useState(false)
     const [imgError, setImgError] = useState(false)
     const [modalOpen, setModalOpen] = useState(false)
@@ -19,6 +27,8 @@ function MovieCard({ movie, extraMenuItems = [] }) {
 
     const movieId = movie.id || movie.movie_id
     const favorite = isFavorite(movieId)
+    const inWatchlist = isInWatchlist(movieId)
+    const viewed = isViewed(movieId)
 
     // Close the "..." menu when clicking anywhere else on the page
     useEffect(() => {
@@ -46,17 +56,28 @@ function MovieCard({ movie, extraMenuItems = [] }) {
         else addToFavorites(movie)
     }
 
-    const addToWatchlist = async () => {
-        try {
-            await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: movieId })
-        } catch (e) { /* toast later */ }
+    const toggleWatchlist = () => {
+        if (inWatchlist) removeFromWatchlist(movieId)
+        else addToWatchlist(movieId)
     }
 
-    const addToViewed = async () => {
-        try {
-            await axios.post(`${API_URL}/api/v1/viewed/add`, { id: movieId })
-        } catch (e) { /* toast later */ }
+    const toggleViewed = () => {
+        if (viewed) removeFromViewed(movieId)
+        else addToViewed(movieId)
     }
+
+    // The status buttons sit inside the card, so stop their clicks
+    // and key presses from reaching the card and opening the modal
+    const handleStatusClick = (toggleFunction) => (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        toggleFunction()
+    }
+
+    const stopKeyFromReachingCard = (event) => {
+        event.stopPropagation()
+    }
+
 
     // Movies from our backend have poster_path, recommendations have a full poster URL
     const poster = movie.poster
@@ -80,8 +101,8 @@ function MovieCard({ movie, extraMenuItems = [] }) {
 
     const menuItems = [
         { label: favorite ? "Remove from favorites" : "Add to favorites", onClick: toggleFavorite },
-        { label: "Add to watchlist", onClick: addToWatchlist },
-        { label: "Mark as viewed", onClick: addToViewed },
+        { label: "Add to watchlist", onClick: () => addToWatchlist(movieId) },
+        { label: "Mark as viewed", onClick: () => addToViewed(movieId) },
         ...extraMenuItems,
     ]
 
@@ -149,16 +170,61 @@ function MovieCard({ movie, extraMenuItems = [] }) {
                     <h3 className="font-semibold text-sm leading-snug line-clamp-2">
                         {movie.title}
                     </h3>
-                    <p className="flex items-center gap-1 text-xs text-muted mt-1.5">
-                        {rating ? (
-                            <>
-                                <FiStar className="text-accent fill-accent" size={12} />
-                                <span className="text-text font-medium">{rating}</span>
-                            </>
-                        ) : (
-                            year
-                        )}
-                    </p>
+                    <div className="flex items-center justify-between mt-1.5">
+                        <p className="flex items-center gap-1 text-xs text-muted">
+                            {rating ? (
+                                <>
+                                    <FiStar className="text-accent fill-accent" size={12} />
+                                    <span className="text-text font-medium">{rating}</span>
+                                </>
+                            ) : (
+                                year
+                            )}
+                        </p>
+
+                        {/* Status buttons: gray when not saved, colored when saved. Click to toggle. */}
+                        <div className="flex items-center gap-0.5">
+                            <button
+                                type="button"
+                                title={viewed ? "Remove from viewed" : "Mark as viewed"}
+                                aria-label={viewed ? "Remove from viewed" : "Mark as viewed"}
+                                aria-pressed={viewed}
+                                onClick={handleStatusClick(toggleViewed)}
+                                onKeyDown={stopKeyFromReachingCard}
+                                className={`w-7 h-7 rounded-full flex items-center justify-center bg-surface/50 hover:bg-surface transition-colors ${
+                                    viewed ? "text-accent" : "text-gray-400 hover:text-text"
+                                }`}
+                            >
+                                <FiEye size={15} />
+                            </button>
+                            <button
+                                type="button"
+                                title={inWatchlist ? "Remove from watchlist" : "Add to watchlist"}
+                                aria-label={inWatchlist ? "Remove from watchlist" : "Add to watchlist"}
+                                aria-pressed={inWatchlist}
+                                onClick={handleStatusClick(toggleWatchlist)}
+                                onKeyDown={stopKeyFromReachingCard}
+                                className={`w-7 h-7 rounded-full flex items-center justify-center bg-surface/50 hover:bg-surface transition-colors ${
+                                    inWatchlist ? "text-accent" : "text-gray-400 hover:text-text"
+                                }`}
+                            >
+                                {inWatchlist ? <FiCheck size={15} /> : <FiPlus size={15} />}
+                            </button>
+                            <button
+                                type="button"
+                                title={favorite ? "Remove from favorites" : "Add to favorites"}
+                                aria-label={favorite ? "Remove from favorites" : "Add to favorites"}
+                                aria-pressed={favorite}
+                                onClick={handleStatusClick(toggleFavorite)}
+                                onKeyDown={stopKeyFromReachingCard}
+                                className={`w-7 h-7 rounded-full flex items-center justify-center bg-surface/50 hover:bg-surface transition-colors ${
+                                    favorite ? "text-danger" : "text-gray-400 hover:text-text"
+                                }`}
+                            >
+                                <FiHeart size={15} className={favorite ? "fill-current" : ""} />
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
 

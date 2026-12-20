@@ -7,6 +7,7 @@ import MovieDetailModal from '../components/MovieDetailModal';
 import PageHeader from '../components/PageHeader';
 import EmptyState from '../components/EmptyState';
 import { API_URL, getMovieDetails } from '../services/api';
+import { useMovieContext } from '../context/MovieContext';
 
 const TABS = [
   { key: 'forYou', label: 'For You' },
@@ -36,6 +37,7 @@ const getRecommendations = async (movieTitle) => {
 };
 
 const MovieRecommendations = () => {
+  const { loadWatchlist } = useMovieContext();
   const [activeTab, setActiveTab] = useState('forYou');
   const [movies, setMovies] = useState([]);
   const [selectedMovie, setSelectedMovie] = useState('');
@@ -184,6 +186,7 @@ const MovieRecommendations = () => {
   const addFeaturedToWatchlist = async () => {
     try {
       await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: featured.id });
+      await loadWatchlist();
       setMessage('Added to watchlist!');
     } catch (err) {
       setMessage(err.response?.data?.error || 'Error adding to watchlist');

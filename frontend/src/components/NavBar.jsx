@@ -8,7 +8,7 @@ import { useMovieContext } from '../context/MovieContext';
 // The top bar: search box in the middle, bell and user avatar on the right
 function NavBar() {
     const navigate = useNavigate();
-    const { clearFavorites } = useMovieContext();
+    const { clearSavedLists } = useMovieContext();
     const [searchParams] = useSearchParams();
     const [searchQuery, setSearchQuery] = useState(searchParams.get("q") || "");
     const [loggedIn, setLoggedIn] = useState(null);
@@ -45,7 +45,7 @@ function NavBar() {
 
     const handleLogout = () => {
         authService.logout();
-        clearFavorites();
+        clearSavedLists();
         setLoggedIn(null);
         setIsDropdownOpen(false);
         navigate('/');

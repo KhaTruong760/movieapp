@@ -8,7 +8,7 @@ function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const navigate = useNavigate();
-  const { loadFavorites } = useMovieContext();
+  const { loadSavedLists } = useMovieContext();
   const navRegister = () => {
     navigate('/register');
   }
@@ -19,7 +19,7 @@ function Login() {
 
     try {
       await authService.login(username, password);
-      await loadFavorites();
+      await loadSavedLists();
       navigate('/');
     } catch (err) {
       setError(err.error || 'Login failed. Please try again.');

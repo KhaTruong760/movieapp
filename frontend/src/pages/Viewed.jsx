@@ -7,6 +7,7 @@ import PageHeader from "../components/PageHeader";
 import SortSelect from "../components/SortSelect";
 import EmptyState from "../components/EmptyState";
 import { API_URL } from "../services/api";
+import { useMovieContext } from "../context/MovieContext";
 
 const sortOptions = [
     { value: "recent", label: "Recently Viewed" },
@@ -30,6 +31,7 @@ const sortMovies = (movies, sortBy, ratings) => {
 
 
 function Viewed() {
+    const { loadViewed } = useMovieContext();
     const [viewed, setViewed] = useState([]);
     // The user's star rating for each movie, keyed by movie id
     const [ratings, setRatings] = useState({});
@@ -62,6 +64,7 @@ function Viewed() {
         try {
             await axios.post(`${API_URL}/api/v1/viewed/remove`, {id : movie_id});
             setViewed(viewed.filter((movie) => movie.movie_id !== movie_id))
+            await loadViewed();
             setMessage('Removed from Viewed!');
         } catch (error) {
             setMessage(error.response?.data?.error || 'Error removing from Viewed');

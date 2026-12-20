@@ -2,11 +2,13 @@ import { useState, useEffect } from "react";
 import axios from "axios";
 import { FiPlay, FiPlus } from "react-icons/fi";
 import { getNowPlayingMovies, API_URL } from "../services/api";
+import { useMovieContext } from "../context/MovieContext";
 
 // How many movies rotate through the hero banner
 const BANNER_COUNT = 4;
 
 const MovieBanner = () => {
+    const { loadWatchlist } = useMovieContext();
     const [movies, setMovies] = useState([]);
     const [activeIndex, setActiveIndex] = useState(0);
     const [message, setMessage] = useState('');
@@ -47,6 +49,7 @@ const MovieBanner = () => {
     const addToWatchlist = async () => {
         try {
             await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: selectedMovie.id });
+            await loadWatchlist();
             setMessage('Added to watchlist!');
         } catch (error) {
             setMessage(error.response?.data?.error || 'Error adding to watchlist');

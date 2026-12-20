@@ -1,14 +1,24 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import axios from "axios";
 import StarRating from "./Rating";
 import { useMovieContext } from "../context/MovieContext";
-import { API_URL } from "../services/api";
 
 function MovieDetailModal({ movie, onClose }) {
-    const { isFavorite, addToFavorites, removeFromFavorites } = useMovieContext();
+    const {
+        isFavorite,
+        addToFavorites,
+        removeFromFavorites,
+        isInWatchlist,
+        addToWatchlist,
+        removeFromWatchlist,
+        isViewed,
+        addToViewed,
+        removeFromViewed,
+    } = useMovieContext();
     const movieId = movie.id || movie.movie_id;
     const favorite = isFavorite(movieId);
+    const inWatchlist = isInWatchlist(movieId);
+    const viewed = isViewed(movieId);
 
     useEffect(() => {
         const onKey = (e) => { if (e.key === "Escape") onClose(); };
@@ -26,17 +36,16 @@ function MovieDetailModal({ movie, onClose }) {
         else addToFavorites(movie);
     };
 
-    const addToWatchlist = async () => {
-        try {
-            await axios.post(`${API_URL}/api/v1/watchlist/add`, { id: movieId });
-        } catch (e) { /* toast later */ }
+    const toggleWatchlist = () => {
+        if (inWatchlist) removeFromWatchlist(movieId);
+        else addToWatchlist(movieId);
     };
 
-    const addToViewed = async () => {
-        try {
-            await axios.post(`${API_URL}/api/v1/viewed/add`, { id: movieId });
-        } catch (e) { /* toast later */ }
+    const toggleViewed = () => {
+        if (viewed) removeFromViewed(movieId);
+        else addToViewed(movieId);
     };
+
 
     const backdrop = movie.backdrop_path
         ? `https://image.tmdb.org/t/p/original${movie.backdrop_path}`
@@ -100,16 +109,24 @@ function MovieDetailModal({ movie, onClose }) {
                             {favorite ? "♥ Favorited" : "♡ Favorite"}
                         </button>
                         <button
-                            onClick={addToWatchlist}
-                            className="px-4 py-2 rounded-full text-sm font-medium bg-surface-2 border border-border text-text hover:bg-border transition-colors"
+                            onClick={toggleWatchlist}
+                            className={`px-4 py-2 rounded-full text-sm font-medium border transition-colors ${
+                                inWatchlist
+                                    ? "bg-accent/20 border-accent text-accent"
+                                    : "bg-surface-2 border-border text-text hover:bg-border"
+                            }`}
                         >
-                            + Watchlist
+                            {inWatchlist ? "✓ In Watchlist" : "+ Watchlist"}
                         </button>
                         <button
-                            onClick={addToViewed}
-                            className="px-4 py-2 rounded-full text-sm font-medium bg-surface-2 border border-border text-text hover:bg-border transition-colors"
+                            onClick={toggleViewed}
+                            className={`px-4 py-2 rounded-full text-sm font-medium border transition-colors ${
+                                viewed
+                                    ? "bg-accent/20 border-accent text-accent"
+                                    : "bg-surface-2 border-border text-text hover:bg-border"
+                            }`}
                         >
-                            + Viewed
+                            {viewed ? "✓ Viewed" : "+ Viewed"}
                         </button>
                     </div>
 

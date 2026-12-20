@@ -7,6 +7,7 @@ import SortSelect from "../components/SortSelect"
 import EmptyState from "../components/EmptyState"
 import axios from "axios"
 import { API_URL } from "../services/api"
+import { useMovieContext } from "../context/MovieContext"
 
 const sortOptions = [
     { value: "recent", label: "Recently Added" },
@@ -29,25 +30,19 @@ const sortMovies = (movies, sortBy) => {
 }
 
 function Watchlist() {
-    const [watchlist, setWatchlist] = useState([])
+    // The watchlist lives in the shared context, so when a movie card's
+    // watchlist button removes a movie, it disappears from this page too
+    const { watchlist, loadWatchlist } = useMovieContext()
     const [sortBy, setSortBy] = useState("recent")
     const [message, setMessage] = useState('')
     useEffect(() => {
-        const fetchWatchlist = async () => {
-            try {
-                const response = await axios.get(`${API_URL}/api/v1/watchlist`);
-                setWatchlist(response.data);
-            }
-                catch (error) {
-                    setMessage('Error getting watchlist');
-                }
-            };
-            fetchWatchlist();
+        // Refresh the list in case it changed since the app first loaded
+        loadWatchlist();
         }, []);
         const removeFromWatchlist = async (movie_id) => {
             try {
                 await axios.post(`${API_URL}/api/v1/watchlist/remove`, { id : movie_id  });
-                setWatchlist(watchlist.filter((movie) => movie.movie_id !== movie_id))
+                await loadWatchlist();
                 setMessage('Removed from watchlist!');
             } catch (error) {
                 setMessage(error.response?.data?.error || 'Error removing from watchlist');
