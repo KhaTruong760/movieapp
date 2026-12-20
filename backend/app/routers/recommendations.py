@@ -1,3 +1,4 @@
+import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +11,37 @@ from app.services.cache import MovieCache, get_poster_url_with_cache
 from app.services.tmdb import TmdbClient
 
 router = APIRouter()
+
+
+async def add_posters(recommendations: list[dict], movie_cache: MovieCache, tmdb_client: TmdbClient):
+    """Fetch the posters for all recommendations at the same time, not one after another.
+
+    Each poster that is not cached needs a request to TMDB, which can take
+    a few hundred milliseconds. One after another, five posters cost five
+    of those waits. asyncio.gather starts all five requests and then waits
+    for them together, so the whole thing takes about as long as the
+    slowest single request.
+    """
+    recommendations_with_id = []
+    poster_requests = []
+    for recommendation in recommendations:
+        if "id" in recommendation:
+            recommendations_with_id.append(recommendation)
+            poster_requests.append(
+                get_poster_url_with_cache(movie_cache, tmdb_client, recommendation["id"])
+            )
+
+    # The results come back in the same order as poster_requests.
+    # return_exceptions=True: if one poster fails in an unexpected way, the
+    # error is returned in its place instead of failing the whole page.
+    poster_results = await asyncio.gather(*poster_requests, return_exceptions=True)
+
+    for recommendation, poster_result in zip(recommendations_with_id, poster_results):
+        if isinstance(poster_result, Exception):
+            print(f"Error fetching poster for movie {recommendation['id']}: {poster_result}")
+            continue
+        if poster_result:
+            recommendation["poster"] = poster_result
 
 
 @router.get("/recommendations")
@@ -66,17 +98,12 @@ async def recommend(
             }
             if movie_id:
                 rec["id"] = int(movie_id)
-                # One poster at a time for now. Week 3 step 8 fetches all
-                # five at once with asyncio.gather.
-                poster_url = await get_poster_url_with_cache(
-                    movie_cache, tmdb_client, int(movie_id)
-                )
-                if poster_url:
-                    rec["poster"] = poster_url
             recommendations.append(rec)
         except Exception as e:
             print(f"Error processing recommendation {i[0]}: {e}")
             continue
+
+    await add_posters(recommendations, movie_cache, tmdb_client)
 
     return {
         "selected_movie": movie,

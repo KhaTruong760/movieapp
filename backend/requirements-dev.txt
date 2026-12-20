@@ -3,6 +3,8 @@
 #   pip install -r requirements.txt -r requirements-dev.txt
 pytest==8.3.5
 pytest-asyncio==0.26.0
-fakeredis==2.41.0
+# [lua] lets the fake Redis run Lua scripts, which the TMDB rate limiter uses.
+fakeredis[lua]==2.41.0
+lupa==2.9
 testcontainers[postgres]==4.10.0
 ruff==0.11.8

@@ -15,7 +15,7 @@ from app.routers import auth, library, movies, recommendations, tmdb
 from app.services import recommender
 from app.services.cache import MovieCache
 from app.services.local_catalogue import CATALOGUE_CSV_PATH, LocalCatalogue
-from app.services.tmdb import TmdbClient, TmdbError, TmdbNotFoundError
+from app.services.tmdb import TmdbClient, TmdbError, TmdbNotFoundError, TmdbRateLimiter
 
 API_PREFIX = "/api/v1"
 
@@ -25,7 +25,13 @@ async def lifespan(app: FastAPI):
     # Startup: load the expensive recommender data once, and create the one
     # TMDB client and the one Redis cache that every request shares.
     recommender.load_recommender_data()
-    app.state.tmdb_client = TmdbClient(api_key=settings.TMDB_API_KEY)
+    # One rate limiter, whose bucket lives in Redis, so that every API
+    # process (and later the import worker) shares one TMDB allowance.
+    app.state.tmdb_rate_limiter = TmdbRateLimiter.from_url(settings.REDIS_URL)
+    app.state.tmdb_client = TmdbClient(
+        api_key=settings.TMDB_API_KEY,
+        rate_limiter=app.state.tmdb_rate_limiter,
+    )
     # This does not connect yet: redis-py connects on the first command.
     # So the app still starts when Redis is down, it just runs uncached.
     app.state.movie_cache = MovieCache.from_url(settings.REDIS_URL)
@@ -36,6 +42,7 @@ async def lifespan(app: FastAPI):
     # Shutdown: release them.
     await app.state.movie_cache.close()
     await app.state.tmdb_client.close()
+    await app.state.tmdb_rate_limiter.close()
     recommender.unload_recommender_data()
 
 
