@@ -14,12 +14,13 @@
         interval: 5s
         retries: 10
 
-    # Cache for TMDB answers (see backend/app/services/cache.py).
+    # Cache for TMDB answers (see backend/app/services/cache.py) and the
+    # queue of background jobs (see backend/worker.py).
     redis:
       image: redis:7-alpine
       # Cap memory at 64 MB. When full, Redis drops the least recently used
       # key that has an expiry time ("volatile-lru"). Every cache entry has
-      # one; keys without one (job queues, from week 4) are never dropped.
+      # one; keys without one (the arq job queue) are never dropped.
       command: redis-server --maxmemory 64mb --maxmemory-policy volatile-lru
       ports:
         - "6379:6379"
@@ -47,6 +48,26 @@
       # volumes:
       #   - ./backend/movies_list.pkl:/app/movies_list.pkl:ro
       #   - ./backend/similarity.pkl:/app/similarity.pkl:ro
+
+    # Background jobs (CSV imports). Same image as the backend, different
+    # command: it waits on the Redis queue instead of serving HTTP.
+    # Migrations are left to the backend service, which runs them on boot.
+    worker:
+      build: ./backend
+      command: arq worker.WorkerSettings
+      environment:
+        DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+        SECRET_KEY: ${SECRET_KEY}
+        TMDB_API_KEY: ${TMDB_API_KEY}
+        TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY}
+        REDIS_URL: redis://redis:6379/0
+      depends_on:
+        db:
+          condition: service_healthy
+        redis:
+          condition: service_healthy
+        backend:
+          condition: service_started
 
     frontend:
       build:
