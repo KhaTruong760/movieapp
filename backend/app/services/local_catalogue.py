@@ -29,6 +29,7 @@ app/main.py) and shared by every request. It only reads the CSV once.
 
 import csv
 import logging
+import unicodedata
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
@@ -142,6 +143,48 @@ def make_page(movies: list[dict], page: int) -> dict:
     }
 
 
+def normalize_title(title: str) -> str:
+    """Reduce a title to a simple form so small differences do not matter.
+
+    "Amélie", "AMELIE" and " amelie " all become "amelie", and
+    "Fast & Furious" and "Fast and Furious" both become "fast and furious".
+    Used to compare titles typed by users with the titles TMDB uses.
+    """
+    # NFKD splits "é" into "e" plus a separate accent mark, which we drop.
+    decomposed = unicodedata.normalize("NFKD", title)
+    characters = []
+    for character in decomposed:
+        if unicodedata.combining(character):
+            continue
+        characters.append(character)
+    text = "".join(characters).lower()
+
+    text = text.replace("&", " and ")
+
+    # Punctuation becomes a space, so "Spider-Man" and "Spider Man" match.
+    cleaned_characters = []
+    for character in text:
+        if character.isalnum():
+            cleaned_characters.append(character)
+        else:
+            cleaned_characters.append(" ")
+    text = "".join(cleaned_characters)
+
+    # split() with no argument also squeezes repeated spaces into one.
+    words = text.split()
+    return " ".join(words)
+
+
+def year_from_release_date(release_date) -> Optional[int]:
+    """Turn "1999-10-15" into 1999. Empty or missing dates give None."""
+    if not release_date:
+        return None
+    try:
+        return int(release_date[:4])
+    except ValueError:
+        return None
+
+
 def get_popularity(movie: dict) -> float:
     return movie["popularity"]
 
@@ -162,6 +205,15 @@ class LocalCatalogue:
         # Sort once here instead of on every request.
         self.movies_by_popularity = sorted(movies, key=get_popularity, reverse=True)
         self.movies_by_newest = sorted(movies, key=get_release_date, reverse=True)
+
+        # For imports: (normalized title, year) -> every movie with exactly
+        # that title and year. Usually one movie, rarely more.
+        self.movies_by_title_and_year = {}
+        for movie in movies:
+            title_and_year = (normalize_title(movie["title"]), year_from_release_date(movie["release_date"]))
+            if title_and_year not in self.movies_by_title_and_year:
+                self.movies_by_title_and_year[title_and_year] = []
+            self.movies_by_title_and_year[title_and_year].append(movie)
 
     @classmethod
     def from_csv_file(cls, csv_path: Path) -> "LocalCatalogue":
@@ -205,6 +257,11 @@ class LocalCatalogue:
             if lowercase_query in movie["title"].lower():
                 matching_movies.append(movie)
         return matching_movies
+
+    def find_by_title_and_year(self, title: str, year: int) -> list[dict]:
+        """Every movie whose title (after normalize_title) and release year match exactly."""
+        title_and_year = (normalize_title(title), year)
+        return self.movies_by_title_and_year.get(title_and_year, [])
 
     def get_movie(self, movie_id: int) -> Optional[dict]:
         """Return one movie shaped like TMDB's movie details, or None if we do not have it."""

@@ -191,6 +191,9 @@ class FakeTmdbClient:
     def __init__(self):
         self.calls = []
         self.is_down = False
+        # Lowercase query -> the "results" list search() returns for it.
+        # Queries not listed here get the usual one-movie list.
+        self.search_results_by_query = {}
 
     def record_call(self, name, *arguments):
         self.calls.append((name, *arguments))
@@ -214,6 +217,9 @@ class FakeTmdbClient:
 
     async def search(self, query, page=1):
         self.record_call("search", query, page)
+        lowercase_query = query.strip().lower()
+        if lowercase_query in self.search_results_by_query:
+            return {"page": page, "results": self.search_results_by_query[lowercase_query]}
         return self.fake_movie_list(page)
 
     async def get_movie(self, movie_id):

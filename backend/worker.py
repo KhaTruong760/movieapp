@@ -25,18 +25,24 @@ import_jobs, never in Redis.
 """
 
 import logging
+from datetime import date, datetime
+from typing import Optional
 from uuid import UUID
 
 from arq import func
 from arq.connections import RedisSettings
+from sqlalchemy import func as sql_func
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal
-from app.models import ImportJob
-from app.services.cache import MovieCache
+from app.models import ImportJob, ImportRow, Movie, MovieRating, Viewed
+from app.services.cache import MOVIE_DETAILS_TTL, MovieCache, get_from_cache_or_tmdb, make_cache_key
+from app.services.import_matcher import ImportMatcher, MatchResult
 from app.services.import_queue import PROCESS_IMPORT_TASK
 from app.services.local_catalogue import CATALOGUE_CSV_PATH, LocalCatalogue
-from app.services.tmdb import TmdbClient, TmdbRateLimiter
+from app.services.tmdb import TmdbClient, TmdbError, TmdbRateLimiter
 
 # arq sets up logging for loggers whose names start with "arq" when the
 # worker starts, so naming ours this way makes its lines show up too.
@@ -60,6 +66,11 @@ IMPORT_MAX_TRIES = 3
 MAX_JOBS_AT_ONCE = 2
 
 FINISHED_STATUSES = ("completed", "failed")
+
+# Rows handled per transaction. One transaction per row would be slow, one
+# for the whole file would hold locks for minutes and lose everything on a
+# crash. After each batch, processed_rows is the checkpoint.
+BATCH_SIZE = 100
 
 
 async def startup(ctx: dict) -> None:
@@ -123,12 +134,211 @@ async def process_import(ctx: dict, job_id_text: str) -> str:
             job.total_rows,
         )
 
-        # Step 4 goes here: match the rows after job.processed_rows in
-        # batches of 100, save each batch to the user's library together
-        # with the new processed_rows, then mark the job completed.
-        return "running"
+        matcher = ImportMatcher(ctx["local_catalogue"], ctx["tmdb_client"], ctx["movie_cache"])
+        while True:
+            batch = load_next_batch(db, job)
+            if len(batch) == 0:
+                break
+            await process_batch(db, job, batch, matcher, ctx)
+            logger.info("Import job %s: %d of %d rows processed", job_id, job.processed_rows, job.total_rows)
+
+        job.status = "completed"
+        job.finished_at = datetime.now()
+        db.commit()
+        logger.info("Import job %s completed", job_id)
+        return "completed"
     finally:
         db.close()
+
+
+def load_next_batch(db: Session, job: ImportJob) -> list[ImportRow]:
+    """The next BATCH_SIZE rows after the checkpoint, in file order.
+
+    Because it starts after processed_rows, a worker that takes over a
+    half-finished job skips every batch that was already saved.
+    """
+    return (
+        db.query(ImportRow)
+        .filter(ImportRow.job_id == job.id, ImportRow.row_no > job.processed_rows)
+        .order_by(ImportRow.row_no)
+        .limit(BATCH_SIZE)
+        .all()
+    )
+
+
+async def process_batch(db: Session, job: ImportJob, batch: list[ImportRow], matcher: ImportMatcher, ctx: dict):
+    """Match one batch of rows, then save everything about it in one transaction.
+
+    The slow part (TMDB requests) happens first, before anything is
+    written. The writes then happen together and are committed together
+    with the new processed_rows. So after a crash, a batch is either fully
+    saved and skipped next time, or not saved at all and done again.
+    """
+    # Step 1: decide what each row means. No writes yet.
+    results_by_row_no = {}
+    for row in batch:
+        # Rows that failed or were skipped at upload time stay as they are.
+        if row.status != "pending":
+            continue
+        results_by_row_no[row.row_no] = await matcher.match(row.raw_title, row.raw_year)
+
+    # Step 2: collect the movies that need to exist in our movies table.
+    matched_movies_by_id = {}
+    local_movie_ids = set()
+    for result in results_by_row_no.values():
+        if result.status != "matched":
+            continue
+        movie_id = result.movie["id"]
+        matched_movies_by_id[movie_id] = dict(result.movie)
+        if result.from_local_catalogue:
+            local_movie_ids.add(movie_id)
+
+    await add_missing_posters(db, matched_movies_by_id, local_movie_ids, ctx)
+
+    # Step 3: write everything, then commit once.
+    save_movies(db, matched_movies_by_id.values())
+    update_rows(batch, results_by_row_no)
+    save_to_library(db, job.user_id, batch, results_by_row_no)
+
+    last_row = batch[-1]
+    job.processed_rows = last_row.row_no
+    db.commit()
+
+
+async def add_missing_posters(db: Session, movies_by_id: dict, local_movie_ids: set, ctx: dict):
+    """The local catalogue has no posters. For local matches that are not in
+    our movies table yet, ask TMDB (through the cache) for the details.
+
+    If TMDB cannot answer, the movie is saved without a poster: we are sure
+    of the match, so the row should not fail because of a missing picture.
+    """
+    if len(local_movie_ids) == 0:
+        return
+
+    existing_ids = set()
+    for (movie_id,) in db.query(Movie.id).filter(Movie.id.in_(local_movie_ids)).all():
+        existing_ids.add(movie_id)
+
+    tmdb_client = ctx["tmdb_client"]
+    movie_cache = ctx["movie_cache"]
+    for movie_id in local_movie_ids:
+        if movie_id in existing_ids:
+            continue
+
+        key = make_cache_key("movie", movie_id)
+
+        async def fetch_from_tmdb():
+            return await tmdb_client.get_movie(movie_id)
+
+        try:
+            details, cache_status = await get_from_cache_or_tmdb(movie_cache, key, MOVIE_DETAILS_TTL, fetch_from_tmdb)
+        except TmdbError as error:
+            logger.warning("No poster for movie %s, TMDB failed: %s", movie_id, error)
+            continue
+        movies_by_id[movie_id]["poster_path"] = details.get("poster_path")
+
+
+def save_movies(db: Session, movies):
+    """Make sure every matched movie has a row in movies (viewed and
+    movie_ratings point at it).
+
+    INSERT ... ON CONFLICT: a movie we already have is kept as it is,
+    except that a missing poster is filled in if we now know one.
+    """
+    movie_values = []
+    for movie in movies:
+        movie_values.append(
+            {
+                "id": movie["id"],
+                "title": movie["title"],
+                "overview": movie.get("overview"),
+                "poster_path": movie.get("poster_path"),
+                "release_date": parse_release_date(movie.get("release_date")),
+            }
+        )
+    if len(movie_values) == 0:
+        return
+
+    # Always insert in id order. If two imports save the same movies at
+    # the same time, both lock them in the same order and cannot deadlock.
+    movie_values.sort(key=get_id)
+
+    statement = insert(Movie).values(movie_values)
+    statement = statement.on_conflict_do_update(
+        index_elements=[Movie.id],
+        set_={"poster_path": sql_func.coalesce(Movie.poster_path, statement.excluded.poster_path)},
+    )
+    db.execute(statement)
+
+
+def update_rows(batch: list[ImportRow], results_by_row_no: dict[int, MatchResult]):
+    for row in batch:
+        result = results_by_row_no.get(row.row_no)
+        if result is None:
+            continue
+
+        row.status = result.status
+        if result.status == "matched":
+            row.tmdb_id = result.movie["id"]
+        elif result.status == "ambiguous":
+            row.candidates = result.candidates
+        else:
+            row.error_message = result.error_message
+
+
+def save_to_library(db: Session, user_id: int, batch: list[ImportRow], results_by_row_no: dict[int, MatchResult]):
+    """Add matched movies to the user's viewed list, and their ratings.
+
+    Both use INSERT ... ON CONFLICT, so running a batch a second time
+    (after a crash) changes nothing, and a movie the user already had is
+    updated instead of causing an error.
+    """
+    viewed_movie_ids = set()
+    rating_by_movie_id = {}
+    for row in batch:
+        result = results_by_row_no.get(row.row_no)
+        if result is None or result.status != "matched":
+            continue
+        movie_id = result.movie["id"]
+        viewed_movie_ids.add(movie_id)
+        # A file can list the same movie twice (a diary with rewatches).
+        # Postgres refuses to update one row twice in a single INSERT, so
+        # keep only the last rating, which is the newest in the file.
+        if row.raw_rating is not None:
+            rating_by_movie_id[movie_id] = row.raw_rating
+
+    if len(viewed_movie_ids) > 0:
+        viewed_values = []
+        for movie_id in sorted(viewed_movie_ids):
+            viewed_values.append({"user_id": user_id, "movie_id": movie_id})
+        # Already viewed: keep the original date it was added.
+        statement = insert(Viewed).values(viewed_values).on_conflict_do_nothing()
+        db.execute(statement)
+
+    if len(rating_by_movie_id) > 0:
+        rating_values = []
+        for movie_id in sorted(rating_by_movie_id):
+            rating_values.append({"user_id": user_id, "movie_id": movie_id, "rating": rating_by_movie_id[movie_id]})
+        statement = insert(MovieRating).values(rating_values)
+        # Already rated: the imported rating replaces the old one.
+        statement = statement.on_conflict_do_update(
+            index_elements=[MovieRating.user_id, MovieRating.movie_id],
+            set_={"rating": statement.excluded.rating, "rated_at": sql_func.now()},
+        )
+        db.execute(statement)
+
+
+def parse_release_date(release_date_text) -> Optional[date]:
+    if not release_date_text:
+        return None
+    try:
+        return datetime.strptime(release_date_text, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+def get_id(movie_values: dict) -> int:
+    return movie_values["id"]
 
 
 class WorkerSettings:
