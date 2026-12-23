@@ -22,25 +22,45 @@ What a job looks like in Redis while it moves through arq:
 
 Postgres stays the source of truth: the job's status and progress live in
 import_jobs, never in Redis.
+
+When things go wrong (see process_import):
+
+    a short TMDB hiccup     the batch is tried again, up to 3 more times,
+                            waiting a little longer each time
+    a longer TMDB outage    the job pauses (nothing is marked failed) and
+                            arq runs it again a couple of minutes later,
+                            continuing from the checkpoint
+    one broken row          the batch is redone one row at a time, so only
+                            the broken row is marked failed and the other
+                            99 are saved
+    the worker is killed    the next worker to start queues every
+                            unfinished job again and continues from the
+                            checkpoint. A Postgres lock makes sure two
+                            workers never run the same import at once.
 """
 
+import asyncio
 import logging
+import random
 from datetime import date, datetime
 from typing import Optional
 from uuid import UUID
 
-from arq import func
+from arq import Retry, func
 from arq.connections import RedisSettings
+from redis.exceptions import RedisError
+from sqlalchemy import Connection, text
 from sqlalchemy import func as sql_func
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.models import ImportJob, ImportRow, Movie, MovieRating, Viewed
 from app.services.cache import MOVIE_DETAILS_TTL, MovieCache, get_from_cache_or_tmdb, make_cache_key
 from app.services.import_matcher import ImportMatcher, MatchResult
-from app.services.import_queue import PROCESS_IMPORT_TASK
+from app.services.import_queue import PROCESS_IMPORT_TASK, ImportQueue
 from app.services.local_catalogue import CATALOGUE_CSV_PATH, LocalCatalogue
 from app.services.tmdb import TmdbClient, TmdbError, TmdbRateLimiter
 
@@ -51,14 +71,33 @@ logger = logging.getLogger("arq.cinetrack")
 # The longest one import may run before arq cancels it. 10,000 rows that
 # all need a TMDB search, at the 40 requests a second the whole service
 # shares, take about 4 minutes, so 15 minutes leaves plenty of room.
-# This is also how long arq waits before handing the job of a killed
-# worker to another worker (the in-progress key's lifetime).
+# A killed worker does not have to wait for this to run out: the next
+# worker to start queues unfinished jobs again (requeue_unfinished_imports).
 IMPORT_JOB_TIMEOUT_SECONDS = 15 * 60
 
-# How many times arq starts the same import, counting restarts after a
-# crash or a worker shutdown. Errors inside a batch are retried by the job
-# itself (step 5), so this only guards against a job that keeps crashing.
-IMPORT_MAX_TRIES = 3
+# How many times arq may start the same import: the first run, plus one
+# for every pause during a TMDB outage (and every restart after a worker
+# shutdown). With the pause below, an import waits out about 10 minutes
+# of outage before it gives up.
+IMPORT_MAX_TRIES = 5
+
+# How long a paused import waits before arq runs it again. Longer than the
+# TMDB circuit breaker stays open (60 s), so the breaker has had a chance
+# to let requests through again.
+PAUSE_SECONDS = 2 * 60
+
+# How long to wait before each new try of a failed batch: 3 retries.
+# A random extra (jitter) is added so several workers do not all retry
+# at the same moment.
+BATCH_RETRY_DELAYS_SECONDS = [2, 5, 15]
+
+# Errors that mean "something outside is broken right now", not "this
+# row is bad". They are worth waiting out, and never a reason to mark a
+# row as failed: the same row will work once TMDB, Redis or Postgres is back.
+TEMPORARY_ERRORS = (TmdbError, RedisError, OperationalError)
+
+ROW_FAILED_MESSAGE = "This row could not be imported because of an unexpected error."
+JOB_FAILED_MESSAGE = "The movie service was unavailable for too long. Please try the import again later."
 
 # How many jobs one worker runs at the same time. Imports share one TMDB
 # allowance with the API, so running many at once would not make them
@@ -66,6 +105,7 @@ IMPORT_MAX_TRIES = 3
 MAX_JOBS_AT_ONCE = 2
 
 FINISHED_STATUSES = ("completed", "failed")
+UNFINISHED_STATUSES = ("pending", "running")
 
 # Rows handled per transaction. One transaction per row would be slow, one
 # for the whole file would hold locks for minutes and lose everything on a
@@ -80,6 +120,7 @@ async def startup(ctx: dict) -> None:
     dictionary arq passes to every job function.
     """
     ctx["session_factory"] = SessionLocal
+    ctx["database_engine"] = engine
     # The same Redis-backed rate limiter as the API, so imports and website
     # visitors together stay under TMDB's limit.
     ctx["tmdb_rate_limiter"] = TmdbRateLimiter.from_url(settings.REDIS_URL)
@@ -89,6 +130,10 @@ async def startup(ctx: dict) -> None:
     )
     ctx["movie_cache"] = MovieCache.from_url(settings.REDIS_URL)
     ctx["local_catalogue"] = LocalCatalogue.from_csv_file(CATALOGUE_CSV_PATH)
+
+    # arq puts its own Redis connection in ctx["redis"] before startup runs.
+    import_queue = ImportQueue(ctx["redis"])
+    await requeue_unfinished_imports(SessionLocal, import_queue)
     logger.info("Worker started")
 
 
@@ -99,16 +144,81 @@ async def shutdown(ctx: dict) -> None:
     logger.info("Worker stopped")
 
 
+async def requeue_unfinished_imports(session_factory, import_queue: ImportQueue) -> None:
+    """Queue every import that is not finished, so it continues right away.
+
+    Needed after a worker is killed (power cut, out of memory, "docker
+    compose kill"): arq would only hand that job out again once its
+    in-progress key expires, up to IMPORT_JOB_TIMEOUT_SECONDS later.
+
+    Queueing a job that is in fact still running elsewhere, or already
+    queued, is harmless: process_import takes a lock and checks the status
+    before doing anything.
+    """
+    db = session_factory()
+    try:
+        unfinished_jobs = db.query(ImportJob).filter(ImportJob.status.in_(UNFINISHED_STATUSES)).all()
+        for job in unfinished_jobs:
+            logger.info("Queueing unfinished import job %s again", job.id)
+            await import_queue.enqueue_import_after_restart(job.id)
+    finally:
+        db.close()
+
+
 async def process_import(ctx: dict, job_id_text: str) -> str:
     """Process one uploaded watch-history file.
 
-    arq can deliver the same job more than once (for example after a
-    crash), so this must be safe to run again. That is why it reads the
-    job's state from Postgres first instead of assuming it is new.
+    arq can deliver the same job more than once (after a crash, or when
+    requeue_unfinished_imports queues it again), so this must be safe to
+    run again. That is why it takes a lock and reads the job's state from
+    Postgres first instead of assuming it is new.
 
     Returns a short note that arq stores as the job's result.
     """
     job_id = UUID(job_id_text)
+
+    # A separate connection that only holds the lock, for as long as this
+    # function runs. If the worker process dies, Postgres closes the
+    # connection and the lock is released with it.
+    lock_connection = ctx["database_engine"].connect()
+    try:
+        if not try_to_lock_job(lock_connection, job_id):
+            logger.info("Import job %s is already running in another worker, skipping", job_id)
+            return "already running elsewhere"
+        try:
+            return await run_import(ctx, job_id)
+        finally:
+            unlock_job(lock_connection, job_id)
+    finally:
+        lock_connection.close()
+
+
+def try_to_lock_job(lock_connection: Connection, job_id: UUID) -> bool:
+    """Take a Postgres advisory lock for this job, or return False if someone has it.
+
+    An advisory lock is just a number that one connection at a time can
+    hold. hashtextextended turns the job id into that number.
+    """
+    result = lock_connection.execute(
+        text("SELECT pg_try_advisory_lock(hashtextextended(:job_id, 0))"),
+        {"job_id": str(job_id)},
+    )
+    got_the_lock = result.scalar()
+    lock_connection.commit()
+    return got_the_lock
+
+
+def unlock_job(lock_connection: Connection, job_id: UUID) -> None:
+    # Must be done by hand: closing the connection only returns it to the
+    # pool, where a lock would stay held.
+    lock_connection.execute(
+        text("SELECT pg_advisory_unlock(hashtextextended(:job_id, 0))"),
+        {"job_id": str(job_id)},
+    )
+    lock_connection.commit()
+
+
+async def run_import(ctx: dict, job_id: UUID) -> str:
     session_factory = ctx["session_factory"]
     db = session_factory()
     try:
@@ -124,7 +234,7 @@ async def process_import(ctx: dict, job_id_text: str) -> str:
             return "already finished"
 
         # "pending" for a new job, or still "running" if a previous worker
-        # died in the middle. Either way, this worker takes it over.
+        # died in the middle or the job was paused. Either way, carry on.
         job.status = "running"
         db.commit()
         logger.info(
@@ -135,12 +245,15 @@ async def process_import(ctx: dict, job_id_text: str) -> str:
         )
 
         matcher = ImportMatcher(ctx["local_catalogue"], ctx["tmdb_client"], ctx["movie_cache"])
-        while True:
-            batch = load_next_batch(db, job)
-            if len(batch) == 0:
-                break
-            await process_batch(db, job, batch, matcher, ctx)
-            logger.info("Import job %s: %d of %d rows processed", job_id, job.processed_rows, job.total_rows)
+        try:
+            while True:
+                batch = load_next_batch(db, job)
+                if len(batch) == 0:
+                    break
+                await process_batch_with_retries(db, job, batch, matcher, ctx)
+                logger.info("Import job %s: %d of %d rows processed", job_id, job.processed_rows, job.total_rows)
+        except TEMPORARY_ERRORS as error:
+            return pause_or_give_up(db, job, ctx, error)
 
         job.status = "completed"
         job.finished_at = datetime.now()
@@ -149,6 +262,114 @@ async def process_import(ctx: dict, job_id_text: str) -> str:
         return "completed"
     finally:
         db.close()
+
+
+async def process_batch_with_retries(
+    db: Session, job: ImportJob, batch: list[ImportRow], matcher: ImportMatcher, ctx: dict
+):
+    """Process one batch, trying again a few times if it fails.
+
+    If it still fails after the last retry:
+      - with a temporary error (TMDB down...), the error goes up and the
+        whole job pauses. No row is marked failed.
+      - with any other error, one of the rows is probably the problem, so
+        the batch is redone one row at a time to find it.
+    """
+    number_of_tries = len(BATCH_RETRY_DELAYS_SECONDS) + 1
+    for try_number in range(1, number_of_tries + 1):
+        try:
+            await process_batch(db, job, batch, matcher, ctx)
+            return
+        except Exception as error:
+            # Throw away everything this try wrote but did not commit.
+            db.rollback()
+            last_error = error
+            logger.warning(
+                "Import job %s: batch from row %d failed (try %d of %d): %r",
+                job.id,
+                batch[0].row_no,
+                try_number,
+                number_of_tries,
+                error,
+            )
+            if try_number < number_of_tries:
+                await asyncio.sleep(retry_delay(try_number))
+
+    if isinstance(last_error, TEMPORARY_ERRORS):
+        raise last_error
+
+    await process_rows_one_at_a_time(db, job, batch, matcher, ctx)
+
+
+def retry_delay(try_number: int) -> float:
+    base_delay = BATCH_RETRY_DELAYS_SECONDS[try_number - 1]
+    jitter = random.uniform(0, base_delay / 2)
+    return base_delay + jitter
+
+
+async def process_rows_one_at_a_time(
+    db: Session, job: ImportJob, batch: list[ImportRow], matcher: ImportMatcher, ctx: dict
+):
+    """Redo a batch row by row, so one broken row cannot block the others.
+
+    Each row is its own small batch (and its own transaction). A row that
+    fails is marked failed, with the checkpoint moved past it, and the
+    next row carries on. This is the "poison message" rule: record the
+    failure where the user can see it, and move on.
+    """
+    # Work from row numbers and load each row fresh: after a rollback,
+    # the row objects in the batch hold out-of-date values.
+    row_numbers = []
+    for row in batch:
+        row_numbers.append(row.row_no)
+
+    for row_no in row_numbers:
+        row = db.get(ImportRow, (job.id, row_no))
+        try:
+            await process_batch(db, job, [row], matcher, ctx)
+        except TEMPORARY_ERRORS:
+            # Not this row's fault. Let the whole job pause instead.
+            db.rollback()
+            raise
+        except Exception:
+            db.rollback()
+            logger.exception("Import job %s: row %d failed and is skipped", job.id, row_no)
+            row = db.get(ImportRow, (job.id, row_no))
+            row.status = "failed"
+            row.error_message = ROW_FAILED_MESSAGE
+            job.processed_rows = row_no
+            db.commit()
+
+
+def pause_or_give_up(db: Session, job: ImportJob, ctx: dict, error: Exception) -> str:
+    """Called when TMDB (or Redis, or Postgres) stayed broken through every batch retry.
+
+    Every batch saved so far stays saved. Normally the job just pauses: arq
+    runs it again after PAUSE_SECONDS and it continues from the checkpoint.
+    After IMPORT_MAX_TRIES runs the job is marked failed, so the user is
+    not left watching a progress bar that never moves.
+    """
+    db.rollback()
+    # arq counts the runs of each job and passes the number in ctx.
+    try_number = ctx.get("job_try", 1)
+    if try_number < IMPORT_MAX_TRIES:
+        logger.warning(
+            "Import job %s paused at row %d (run %d of %d), trying again in %d s: %r",
+            job.id,
+            job.processed_rows,
+            try_number,
+            IMPORT_MAX_TRIES,
+            PAUSE_SECONDS,
+            error,
+        )
+        raise Retry(defer=PAUSE_SECONDS)
+
+    logger.error("Import job %s failed after %d runs: %r", job.id, try_number, error)
+    job.status = "failed"
+    job.error_message = JOB_FAILED_MESSAGE
+    job.finished_at = datetime.now()
+    db.commit()
+    return "failed"
 
 
 def load_next_batch(db: Session, job: ImportJob) -> list[ImportRow]:

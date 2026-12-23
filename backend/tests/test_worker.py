@@ -15,6 +15,9 @@ import pytest
 import worker
 from app.models import ImportJob, ImportRow, Movie, MovieRating, User, Viewed
 from app.services.import_queue import PROCESS_IMPORT_TASK
+from arq import Retry
+from sqlalchemy import text
+
 from app.services.tmdb import TmdbError
 
 SOLARIS_1972 = {"id": 593, "title": "Solaris", "release_date": "1972-02-05", "poster_path": "/solaris72.jpg"}
@@ -22,14 +25,23 @@ SOLARIS_2002 = {"id": 2103, "title": "Solaris", "release_date": "2002-11-27", "p
 
 
 @pytest.fixture
-def worker_ctx(session_factory, local_catalogue, fake_tmdb_client, movie_cache):
+def worker_ctx(session_factory, database_engine, local_catalogue, fake_tmdb_client, movie_cache):
     # The same things startup() puts in ctx, but the test versions.
+    # job_try is what arq adds: which run of this job this is.
     return {
         "session_factory": session_factory,
+        "database_engine": database_engine,
         "local_catalogue": local_catalogue,
         "tmdb_client": fake_tmdb_client,
         "movie_cache": movie_cache,
+        "job_try": 1,
     }
+
+
+@pytest.fixture(autouse=True)
+def no_waiting_between_retries(monkeypatch):
+    """Retry right away in tests instead of waiting seconds between tries."""
+    monkeypatch.setattr(worker, "BATCH_RETRY_DELAYS_SECONDS", [0, 0, 0])
 
 
 @pytest.fixture
@@ -254,7 +266,7 @@ async def test_failed_batch_saves_nothing(worker_ctx, db_session, user, fake_tmd
     job = make_job(db_session, user, [("Fight Club", 1999, 5), ("Solaris", 2002, 3)])
     fake_tmdb_client.is_down = True
 
-    with pytest.raises(TmdbError):
+    with pytest.raises(Retry):
         await worker.process_import(worker_ctx, str(job.id))
 
     db_session.refresh(job)
@@ -262,3 +274,200 @@ async def test_failed_batch_saves_nothing(worker_ctx, db_session, user, fake_tmd
     rows = get_rows(db_session, job)
     assert rows[0].status == "pending"
     assert db_session.query(Viewed).count() == 0
+
+
+# --- Step 5: retries, broken rows, outages, crashes -------------------------
+
+
+class FlakyTmdbSearch:
+    """Wraps the fake TMDB's search so its first few calls fail."""
+
+    def __init__(self, fake_tmdb_client, failures_before_working):
+        self.real_search = fake_tmdb_client.search
+        self.failures_left = failures_before_working
+
+    async def search(self, query, page=1):
+        if self.failures_left > 0:
+            self.failures_left = self.failures_left - 1
+            raise TmdbError("pretend TMDB timed out")
+        return await self.real_search(query, page)
+
+
+async def test_batch_is_retried_after_a_short_tmdb_hiccup(worker_ctx, db_session, user, fake_tmdb_client):
+    fake_tmdb_client.search_results_by_query["solaris"] = [SOLARIS_1972, SOLARIS_2002]
+    flaky = FlakyTmdbSearch(fake_tmdb_client, failures_before_working=2)
+    fake_tmdb_client.search = flaky.search
+    job = make_job(db_session, user, [("Fight Club", 1999, 5), ("Solaris", 2002, 3)])
+
+    result = await worker.process_import(worker_ctx, str(job.id))
+
+    assert result == "completed"
+    rows = get_rows(db_session, job)
+    assert rows[0].status == "matched"
+    assert rows[1].status == "matched"
+    # Fight Club was in the batch that failed twice, and is still saved once.
+    assert db_session.query(Viewed).count() == 2
+
+
+async def test_broken_row_is_marked_failed_and_the_rest_are_saved(worker_ctx, db_session, user, fake_tmdb_client):
+    # TMDB answers with a title too long for movies.title (255 characters),
+    # so saving this one movie fails every time. A real "poison" row.
+    long_title = "A" * 300
+    fake_tmdb_client.search_results_by_query[long_title.lower()] = [
+        {"id": 4242, "title": long_title, "release_date": "2001-01-01"}
+    ]
+    job = make_job(db_session, user, [("Fight Club", 1999, 5), (long_title, 2001, 3), ("The Matrix", 1999, 4)])
+
+    result = await worker.process_import(worker_ctx, str(job.id))
+
+    assert result == "completed"
+    rows = get_rows(db_session, job)
+    assert rows[0].status == "matched"
+    assert rows[1].status == "failed"
+    assert rows[1].error_message == worker.ROW_FAILED_MESSAGE
+    assert rows[2].status == "matched"
+    assert db_session.query(Viewed).count() == 2
+
+
+async def test_long_outage_pauses_the_job_without_failing_rows(worker_ctx, db_session, user, fake_tmdb_client):
+    job = make_job(db_session, user, [("Solaris", 2002, 3)])
+    fake_tmdb_client.is_down = True
+
+    with pytest.raises(Retry):
+        await worker.process_import(worker_ctx, str(job.id))
+
+    db_session.refresh(job)
+    assert job.status == "running"
+    assert get_rows(db_session, job)[0].status == "pending"
+
+
+async def test_paused_job_continues_when_tmdb_is_back(worker_ctx, db_session, user, fake_tmdb_client, monkeypatch):
+    monkeypatch.setattr(worker, "BATCH_SIZE", 1)
+    fake_tmdb_client.search_results_by_query["solaris"] = [SOLARIS_1972, SOLARIS_2002]
+    job = make_job(db_session, user, [("Fight Club", 1999, 5), ("Solaris", 2002, 3)])
+
+    # Fight Club matches locally and is saved, then TMDB goes down for Solaris.
+    fake_tmdb_client.is_down = True
+    with pytest.raises(Retry):
+        await worker.process_import(worker_ctx, str(job.id))
+    db_session.refresh(job)
+    assert job.processed_rows == 1
+
+    # arq runs the job again later.
+    fake_tmdb_client.is_down = False
+    worker_ctx["job_try"] = 2
+    result = await worker.process_import(worker_ctx, str(job.id))
+
+    assert result == "completed"
+    assert db_session.query(Viewed).count() == 2
+
+
+async def test_job_fails_after_the_last_run(worker_ctx, db_session, user, fake_tmdb_client):
+    job = make_job(db_session, user, [("Solaris", 2002, 3)])
+    fake_tmdb_client.is_down = True
+    worker_ctx["job_try"] = worker.IMPORT_MAX_TRIES
+
+    result = await worker.process_import(worker_ctx, str(job.id))
+
+    assert result == "failed"
+    db_session.refresh(job)
+    assert job.status == "failed"
+    assert job.error_message == worker.JOB_FAILED_MESSAGE
+    assert job.finished_at is not None
+
+
+class WorkerKilled(BaseException):
+    """Stands in for the process dying. A BaseException, like a real
+    cancellation, so the worker's "except Exception" retry code cannot
+    catch it and carry on."""
+
+
+async def test_killed_worker_mid_job_then_restarted_gives_no_duplicates(
+    worker_ctx, db_session, user, fake_tmdb_client, monkeypatch
+):
+    """The roadmap's "docker compose kill worker mid-job" check, as a test."""
+    monkeypatch.setattr(worker, "BATCH_SIZE", 2)
+    job = make_job(
+        db_session,
+        user,
+        [
+            ("Fight Club", 1999, 5),
+            ("The Matrix", 1999, 4),
+            ("Toy Story", 1995, 3),
+            ("Fight Club", 1999, 2),
+            ("The Matrix", 1999, 1),
+        ],
+    )
+
+    # Let the first batch commit, then "kill" the worker in the middle of
+    # the second batch, after its rows were written but before the commit.
+    real_save_to_library = worker.save_to_library
+    calls = []
+
+    def save_then_die(db, user_id, batch, results_by_row_no):
+        calls.append(1)
+        real_save_to_library(db, user_id, batch, results_by_row_no)
+        if len(calls) == 2:
+            raise WorkerKilled()
+
+    monkeypatch.setattr(worker, "save_to_library", save_then_die)
+    with pytest.raises(WorkerKilled):
+        await worker.process_import(worker_ctx, str(job.id))
+
+    db_session.refresh(job)
+    assert job.status == "running"
+    assert job.processed_rows == 2
+
+    # A new worker starts and picks the job up again.
+    monkeypatch.setattr(worker, "save_to_library", real_save_to_library)
+    result = await worker.process_import(worker_ctx, str(job.id))
+
+    assert result == "completed"
+    db_session.refresh(job)
+    assert job.processed_rows == 5
+    assert db_session.query(Viewed).filter_by(user_id=user.id).count() == 3
+    assert db_session.query(MovieRating).filter_by(user_id=user.id).count() == 3
+    # The later rows in the file win.
+    assert get_rating(db_session, user, 550) == 2
+    assert get_rating(db_session, user, 603) == 1
+
+
+async def test_job_locked_by_another_worker_is_skipped(worker_ctx, db_session, user, database_engine):
+    job = make_job(db_session, user, [("Fight Club", 1999, 5)])
+
+    with database_engine.connect() as other_worker_connection:
+        assert worker.try_to_lock_job(other_worker_connection, job.id)
+
+        result = await worker.process_import(worker_ctx, str(job.id))
+
+        assert result == "already running elsewhere"
+        worker.unlock_job(other_worker_connection, job.id)
+
+    db_session.refresh(job)
+    assert job.status == "pending"
+
+
+
+
+async def test_startup_queues_unfinished_jobs_again(session_factory, db_session, user, fake_import_queue):
+    pending_job = make_job(db_session, user, [("Fight Club", 1999, 5)])
+    running_job = make_job(db_session, user, [("The Matrix", 1999, 4)])
+    running_job.status = "running"
+    finished_job = make_job(db_session, user, [("Toy Story", 1995, 3)])
+    finished_job.status = "completed"
+    finished_job.processed_rows = 1
+    db_session.commit()
+
+    await worker.requeue_unfinished_imports(session_factory, fake_import_queue)
+
+    assert set(fake_import_queue.queued_job_ids) == {pending_job.id, running_job.id}
+
+
+async def test_no_advisory_locks_are_left_behind(worker_ctx, db_session, user, database_engine):
+    job = make_job(db_session, user, [("Fight Club", 1999, 5)])
+
+    await worker.process_import(worker_ctx, str(job.id))
+
+    with database_engine.connect() as connection:
+        lock_count = connection.execute(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'")).scalar()
+    assert lock_count == 0

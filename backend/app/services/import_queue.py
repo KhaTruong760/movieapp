@@ -9,7 +9,7 @@ Only the job id goes on the queue, never the rows. The rows are already in
 Postgres, which is the one place that knows how far a job has got.
 """
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from arq.connections import ArqRedis
 
@@ -50,6 +50,19 @@ class ImportQueue:
             PROCESS_IMPORT_TASK,
             str(job_id),
             _job_id=f"import:{job_id}",
+        )
+
+    async def enqueue_import_after_restart(self, job_id: UUID) -> None:
+        """Queue an unfinished job again when a worker starts.
+
+        This needs a new, unique arq id. If the previous worker was killed,
+        arq still has the old "import:<id>" job marked as in progress, so
+        enqueue_import would be refused until that marker expires.
+        """
+        await self.arq_redis.enqueue_job(
+            PROCESS_IMPORT_TASK,
+            str(job_id),
+            _job_id=f"import:{job_id}:restart:{uuid4().hex}",
         )
 
     async def close(self) -> None:

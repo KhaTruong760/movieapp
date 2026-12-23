@@ -285,6 +285,9 @@ class FakeImportQueue:
             raise RedisConnectionError("pretend Redis is down")
         self.queued_job_ids.append(job_id)
 
+    async def enqueue_import_after_restart(self, job_id):
+        await self.enqueue_import(job_id)
+
 
 @pytest.fixture
 def fake_import_queue():

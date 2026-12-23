@@ -108,6 +108,8 @@ class ImportJob(Base):
 
     created_at = Column(DateTime, server_default=func.now())
     finished_at = Column(DateTime)
+    # Why the whole job failed, shown to the user. Empty unless status is failed.
+    error_message = Column(Text)
 
     rows = relationship(
         "ImportRow",
