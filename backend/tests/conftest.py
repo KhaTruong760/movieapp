@@ -12,6 +12,7 @@ How the pieces fit together:
     fake_tmdb_client    a pretend TMDB that never touches the internet
     fake_redis_server   a pretend Redis that lives in memory
     movie_cache         the app's cache, stored in that pretend Redis
+    fake_import_queue   a pretend job queue that remembers what was queued
     local_catalogue     a three-movie stand-in for the 10k movie CSV
     fake_external_*     replaces Cloudflare with a fake (autouse)
     app                 a fresh FastAPI app that uses the test database,
@@ -47,6 +48,7 @@ import numpy as np
 import pandas as pd  
 import pytest  
 from fakeredis import FakeAsyncRedis, FakeServer  
+from redis.exceptions import ConnectionError as RedisConnectionError  
 from alembic import command  
 from alembic.config import Config  
 from httpx import ASGITransport, AsyncClient  
@@ -56,7 +58,7 @@ from testcontainers.postgres import PostgresContainer
 
 from app.config import settings  
 from app.db import Base, get_db  
-from app.dependencies import get_local_catalogue, get_movie_cache, get_tmdb_client  
+from app.dependencies import get_import_queue, get_local_catalogue, get_movie_cache, get_tmdb_client  
 from app.main import create_app  
 from app.rate_limit import limiter  
 from app.routers import auth as auth_router  
@@ -260,6 +262,29 @@ def movie_cache(fake_redis):
     return MovieCache(fake_redis)
 
 
+class FakeImportQueue:
+    """Has the same enqueue_import method as app.services.import_queue.ImportQueue.
+
+    Instead of sending the job to Redis it remembers the job id, so a test
+    can check what was queued. A test can set is_down = True to pretend
+    Redis cannot be reached.
+    """
+
+    def __init__(self):
+        self.queued_job_ids = []
+        self.is_down = False
+
+    async def enqueue_import(self, job_id):
+        if self.is_down:
+            raise RedisConnectionError("pretend Redis is down")
+        self.queued_job_ids.append(job_id)
+
+
+@pytest.fixture
+def fake_import_queue():
+    return FakeImportQueue()
+
+
 # A tiny stand-in for top10K-TMDB-movies.csv, with the same columns.
 # Every value is text, just like in a real CSV file.
 LOCAL_CATALOGUE_ROWS = [
@@ -399,14 +424,14 @@ def fake_recommender_data(monkeypatch):
 
 
 @pytest.fixture
-def app(session_factory, fake_tmdb_client, movie_cache, local_catalogue):
+def app(session_factory, fake_tmdb_client, movie_cache, local_catalogue, fake_import_queue):
     """A fresh app for each test, wired to the test database, the fake TMDB,
     the fake Redis and the small local catalogue.
 
     dependency_overrides tells FastAPI: wherever an endpoint asks for
     get_db, call our function instead. The endpoint code does not change.
-    The same trick replaces the real TMDB client, cache and catalogue
-    with test ones.
+    The same trick replaces the real TMDB client, cache, catalogue and
+    import queue with test ones.
     """
     test_app = create_app()
 
@@ -426,10 +451,14 @@ def app(session_factory, fake_tmdb_client, movie_cache, local_catalogue):
     def get_test_local_catalogue():
         return local_catalogue
 
+    def get_fake_import_queue():
+        return fake_import_queue
+
     test_app.dependency_overrides[get_db] = get_test_db
     test_app.dependency_overrides[get_tmdb_client] = get_fake_tmdb_client
     test_app.dependency_overrides[get_movie_cache] = get_test_movie_cache
     test_app.dependency_overrides[get_local_catalogue] = get_test_local_catalogue
+    test_app.dependency_overrides[get_import_queue] = get_fake_import_queue
     return test_app
 
 

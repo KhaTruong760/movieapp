@@ -10,7 +10,11 @@ itsdangerous==2.2.0
 python-dotenv==1.1.0
 requests==2.32.3
 httpx==0.28.1
-redis==8.2.1
+# arq needs redis-py below 6, so redis stays on 5.x.
+redis[hiredis]==5.3.1
+arq==0.28.0
+# Lets FastAPI read multipart/form-data file uploads (POST /imports).
+python-multipart==0.0.32
 tenacity==9.1.2
 pandas==2.2.3
 numpy==2.2.5

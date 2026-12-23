@@ -11,9 +11,10 @@ from starlette.middleware.sessions import SessionMiddleware
 
 from app.config import settings
 from app.rate_limit import limiter
-from app.routers import auth, library, movies, recommendations, tmdb
+from app.routers import auth, imports, library, movies, recommendations, tmdb
 from app.services import recommender
 from app.services.cache import MovieCache
+from app.services.import_queue import ImportQueue
 from app.services.local_catalogue import CATALOGUE_CSV_PATH, LocalCatalogue
 from app.services.tmdb import TmdbClient, TmdbError, TmdbNotFoundError, TmdbRateLimiter
 
@@ -35,12 +36,15 @@ async def lifespan(app: FastAPI):
     # This does not connect yet: redis-py connects on the first command.
     # So the app still starts when Redis is down, it just runs uncached.
     app.state.movie_cache = MovieCache.from_url(settings.REDIS_URL)
+    # The queue that hands uploaded imports to the background worker.
+    app.state.import_queue = ImportQueue.from_url(settings.REDIS_URL)
     # Our own copy of 10,000 movies, used only when TMDB and Redis both
     # have no answer (see app/services/local_catalogue.py).
     app.state.local_catalogue = LocalCatalogue.from_csv_file(CATALOGUE_CSV_PATH)
     yield
     # Shutdown: release them.
     await app.state.movie_cache.close()
+    await app.state.import_queue.close()
     await app.state.tmdb_client.close()
     await app.state.tmdb_rate_limiter.close()
     recommender.unload_recommender_data()
@@ -108,6 +112,7 @@ def create_app() -> FastAPI:
     app.include_router(recommendations.router, prefix=API_PREFIX)
     app.include_router(movies.router, prefix=API_PREFIX)
     app.include_router(tmdb.router, prefix=API_PREFIX)
+    app.include_router(imports.router, prefix=API_PREFIX)
 
     return app
 

@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import User
 from app.services.cache import MovieCache
+from app.services.import_queue import ImportQueue
 from app.services.local_catalogue import LocalCatalogue
 from app.services.tmdb import TmdbClient
 
@@ -43,3 +44,12 @@ def get_local_catalogue(request: Request) -> LocalCatalogue:
     catalogue of their own instead of the 10,000-movie CSV.
     """
     return request.app.state.local_catalogue
+
+
+def get_import_queue(request: Request) -> ImportQueue:
+    """Hand an endpoint the one shared ImportQueue created at startup.
+
+    Works the same way as get_tmdb_client, so tests can swap in a fake
+    queue that just remembers which jobs were queued.
+    """
+    return request.app.state.import_queue
