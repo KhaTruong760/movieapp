@@ -23,3 +23,7 @@ class MovieIdBody(BaseModel):
 class RatingUpdate(BaseModel):
     movieID: int
     rating: int
+
+
+class ResolveImportRowRequest(BaseModel):
+    tmdb_id: int

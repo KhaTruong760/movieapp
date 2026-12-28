@@ -2,22 +2,32 @@
 
 POST /imports saves the file's rows and queues a job, then answers 202
 Accepted at once. The worker does the slow part (matching each row to a
-movie). The other import endpoints (progress, ambiguous rows) come later.
+movie). The other endpoints let the frontend follow the job:
+
+    GET  /imports/{job_id}                              progress and counts
+    GET  /imports/{job_id}/rows?status=ambiguous        the rows themselves
+    POST /imports/{job_id}/rows/{row_no}/resolve        the user picks the movie
 """
 
 import hashlib
+from typing import Optional
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
+from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.dependencies import get_current_user, get_import_queue
-from app.models import ImportJob, ImportRow, User
+from app.dependencies import get_current_user, get_import_queue, get_tmdb_client
+from app.models import ImportJob, ImportRow, MovieRating, User, Viewed
+from app.schemas import ResolveImportRowRequest
 from app.services.csv_import import CsvImportError, parse_import_file
 from app.services.import_queue import ImportQueue
+from app.services.tmdb import TmdbClient, get_or_create_movie
 
 router = APIRouter()
 
@@ -26,6 +36,19 @@ MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 # Jobs in these states have not finished, so they may need queueing again.
 UNFINISHED_STATUSES = ("pending", "running")
+
+# Every status a row can have, the same list as the CHECK constraint on
+# import_rows.status.
+ROW_STATUSES = ("pending", "matched", "ambiguous", "failed", "skipped")
+
+# Rows the user may resolve by picking a movie. "ambiguous" rows have
+# candidates to choose from. "failed" rows found no match, but the user
+# may still know which movie they meant.
+RESOLVABLE_ROW_STATUSES = ("ambiguous", "failed")
+
+# How many rows GET /imports/{job_id}/rows returns at most in one page.
+DEFAULT_ROWS_PAGE_SIZE = 100
+MAX_ROWS_PAGE_SIZE = 500
 
 
 @router.post("/imports")
@@ -134,3 +157,192 @@ def job_summary(job: ImportJob, duplicate: bool) -> dict:
         "processed_rows": job.processed_rows,
         "duplicate": duplicate,
     }
+
+
+@router.get("/imports/{job_id}")
+def get_import(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+):
+    """Progress of one import. The frontend polls this every 2 seconds."""
+    job = find_job_of_user(db, job_id, current.id)
+
+    progress = job_summary(job, duplicate=False)
+    # "duplicate" only means something as the answer to an upload.
+    del progress["duplicate"]
+
+    progress["original_filename"] = job.original_filename
+    progress["error_message"] = job.error_message
+    progress["created_at"] = format_datetime(job.created_at)
+    progress["finished_at"] = format_datetime(job.finished_at)
+    progress["row_counts"] = count_rows_by_status(db, job.id)
+    return progress
+
+
+@router.get("/imports/{job_id}/rows")
+def list_import_rows(
+    job_id: UUID,
+    status: Optional[str] = None,
+    limit: int = Query(default=DEFAULT_ROWS_PAGE_SIZE, ge=1, le=MAX_ROWS_PAGE_SIZE),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+):
+    """The rows of one import in file order, optionally only one status.
+
+    A file can have 10,000 rows, so they come in pages: "limit" rows,
+    starting after the first "offset" rows. "total" is how many rows match
+    the filter altogether, so the frontend knows whether there are more.
+    """
+    job = find_job_of_user(db, job_id, current.id)
+
+    if status is not None and status not in ROW_STATUSES:
+        allowed = ", ".join(ROW_STATUSES)
+        raise HTTPException(status_code=400, detail=f"Unknown status. Use one of: {allowed}.")
+
+    query = db.query(ImportRow).filter(ImportRow.job_id == job.id)
+    if status is not None:
+        query = query.filter(ImportRow.status == status)
+
+    total = query.count()
+    rows = query.order_by(ImportRow.row_no).offset(offset).limit(limit).all()
+
+    row_dicts = []
+    for row in rows:
+        row_dicts.append(import_row_to_dict(row))
+
+    return {"total": total, "limit": limit, "offset": offset, "rows": row_dicts}
+
+
+@router.post("/imports/{job_id}/rows/{row_no}/resolve")
+async def resolve_import_row(
+    job_id: UUID,
+    row_no: int,
+    payload: ResolveImportRowRequest,
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+    tmdb_client: TmdbClient = Depends(get_tmdb_client),
+):
+    """The user says which movie an ambiguous (or failed) row means.
+
+    The movie is added to their viewed list, with the row's rating if it
+    has one, exactly as if the worker had matched it.
+    """
+    job = find_job_of_user(db, job_id, current.id)
+    row = find_row_of_job(db, job.id, row_no)
+    check_row_can_be_resolved(row)
+
+    # The candidates only hold a title, year and poster, so copy the full
+    # movie (overview, release date) from TMDB into our movies table first.
+    # If TMDB is down, the TmdbError becomes a 502 (see app/main.py) and
+    # the row stays as it was, so the user can simply try again.
+    movie = await get_or_create_movie(db, tmdb_client, payload.tmdb_id)
+    if movie is None:
+        raise HTTPException(status_code=404, detail="Movie not found in TMDB")
+
+    # get_or_create_movie may have committed, so load the row again, this
+    # time locked: if the same row is resolved twice at the same moment,
+    # the second request waits here and then sees it is already matched.
+    row = find_row_of_job(db, job.id, row_no, lock_for_update=True)
+    check_row_can_be_resolved(row)
+
+    row.status = "matched"
+    row.tmdb_id = movie.id
+    row.error_message = None
+    add_to_viewed(db, current.id, movie.id)
+    if row.raw_rating is not None:
+        save_rating(db, current.id, movie.id, row.raw_rating)
+
+    # The row and the library change are saved together, or not at all.
+    db.commit()
+    return import_row_to_dict(row)
+
+
+def find_job_of_user(db: Session, job_id: UUID, user_id: int) -> ImportJob:
+    job = db.get(ImportJob, job_id)
+    # Another user's job gets the same 404 as a job that does not exist,
+    # so nobody can find out which job ids are in use.
+    if job is None or job.user_id != user_id:
+        raise HTTPException(status_code=404, detail="Import not found")
+    return job
+
+
+def find_row_of_job(db: Session, job_id: UUID, row_no: int, lock_for_update: bool = False) -> ImportRow:
+    query = db.query(ImportRow).filter(ImportRow.job_id == job_id, ImportRow.row_no == row_no)
+    if lock_for_update:
+        # populate_existing: the session may already hold this row from an
+        # earlier read. Overwrite it with what the database says now,
+        # otherwise we would check an out-of-date status.
+        query = query.with_for_update().populate_existing()
+    row = query.first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Row not found")
+    return row
+
+
+def check_row_can_be_resolved(row: ImportRow) -> None:
+    if row.status in RESOLVABLE_ROW_STATUSES:
+        return
+    if row.status == "pending":
+        message = "This row has not been processed yet."
+    elif row.status == "matched":
+        message = "This row is already matched to a movie."
+    else:
+        message = "This row was skipped."
+    # 409 Conflict: the request is fine, but the row is not in a state
+    # where it can be resolved.
+    raise HTTPException(status_code=409, detail=message)
+
+
+def add_to_viewed(db: Session, user_id: int, movie_id: int) -> None:
+    # Already viewed: keep the original date, like the worker does.
+    statement = insert(Viewed).values(user_id=user_id, movie_id=movie_id)
+    statement = statement.on_conflict_do_nothing()
+    db.execute(statement)
+
+
+def save_rating(db: Session, user_id: int, movie_id: int, rating: int) -> None:
+    # Already rated: the imported rating replaces the old one, like the worker does.
+    statement = insert(MovieRating).values(user_id=user_id, movie_id=movie_id, rating=rating)
+    statement = statement.on_conflict_do_update(
+        index_elements=[MovieRating.user_id, MovieRating.movie_id],
+        set_={"rating": statement.excluded.rating, "rated_at": func.now()},
+    )
+    db.execute(statement)
+
+
+def count_rows_by_status(db: Session, job_id: UUID) -> dict:
+    # Start every status at 0, so the frontend always gets all five keys.
+    counts = {}
+    for status in ROW_STATUSES:
+        counts[status] = 0
+
+    results = (
+        db.query(ImportRow.status, func.count())
+        .filter(ImportRow.job_id == job_id)
+        .group_by(ImportRow.status)
+        .all()
+    )
+    for status, number_of_rows in results:
+        counts[status] = number_of_rows
+    return counts
+
+
+def import_row_to_dict(row: ImportRow) -> dict:
+    return {
+        "row_no": row.row_no,
+        "raw_title": row.raw_title,
+        "raw_year": row.raw_year,
+        "raw_rating": row.raw_rating,
+        "status": row.status,
+        "tmdb_id": row.tmdb_id,
+        "candidates": row.candidates,
+        "error_message": row.error_message,
+    }
+
+
+def format_datetime(value) -> Optional[str]:
+    if value is None:
+        return None
+    return value.isoformat()
