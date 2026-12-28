@@ -8,22 +8,27 @@ import ImportProgress from "../components/import/ImportProgress";
 import AmbiguousRowList from "../components/import/AmbiguousRowList";
 import FailedRowList from "../components/import/FailedRowList";
 import { authService } from "../services/auth";
-import { getImportProgress, uploadImportFile } from "../services/imports";
+import { getImportProgress, getLatestImport, uploadImportFile } from "../services/imports";
 import { useMovieContext } from "../context/MovieContext";
 
 // How often to ask the backend for progress while a job is running.
 const POLL_EVERY_MILLISECONDS = 2000;
 
-// The backend has no "list my imports" endpoint yet, so the id of the
-// current job is kept in localStorage. That way a page refresh, or coming
-// back later, shows the same import again. One key per user, so a shared
-// browser does not show one user's import to another.
-const getStorageKey = (username) => {
-    return `cinetrack:importJob:${username}`;
-};
-
 const isFinishedStatus = (status) => {
     return status === "completed" || status === "failed";
+};
+
+// When the page opens, the latest import is shown again only if the user
+// still has a reason to look at it: it is still running, or some rows are
+// waiting for the user to pick a movie. Otherwise the upload box is shown.
+const latestImportNeedsAttention = (latestImport) => {
+    if (!isFinishedStatus(latestImport.status)) {
+        return true;
+    }
+    if (latestImport.row_counts.ambiguous > 0) {
+        return true;
+    }
+    return false;
 };
 
 function Import() {
@@ -31,28 +36,65 @@ function Import() {
     const username = authService.getName();
 
     // The job being shown, or null to show the upload box.
-    const [jobId, setJobId] = useState(() => {
-        if (!username) {
-            return null;
-        }
-        return localStorage.getItem(getStorageKey(username));
-    });
+    const [jobId, setJobId] = useState(null);
+    // True while the page asks the backend for the user's latest import.
+    // Signed-out users have nothing to look up.
+    const [lookingForLatestImport, setLookingForLatestImport] = useState(Boolean(username));
     // The latest answer from GET /imports/{jobId}, or null before the first one.
     const [progress, setProgress] = useState(null);
     const [uploading, setUploading] = useState(false);
     const [errorMessage, setErrorMessage] = useState("");
     const [infoMessage, setInfoMessage] = useState("");
 
-    const rememberJob = (newJobId) => {
-        localStorage.setItem(getStorageKey(username), newJobId);
+    const showJob = (newJobId) => {
         setJobId(newJobId);
     };
 
-    const forgetJob = () => {
-        localStorage.removeItem(getStorageKey(username));
+    const showUploadBox = () => {
         setJobId(null);
         setProgress(null);
     };
+
+    // Once, when the page opens: show the latest import again if it still
+    // needs the user (see latestImportNeedsAttention).
+    useEffect(() => {
+        if (!username) {
+            return;
+        }
+
+        // Set when the user leaves the page before the answer arrives.
+        let stopped = false;
+
+        const findLatestImport = async () => {
+            try {
+                const latestImport = await getLatestImport();
+                if (stopped) {
+                    return;
+                }
+                if (latestImport && latestImportNeedsAttention(latestImport)) {
+                    // The answer already holds the progress, so the page can
+                    // show it right away instead of waiting for the first poll.
+                    setProgress(latestImport);
+                    showJob(latestImport.job_id);
+                }
+            } catch (error) {
+                if (!stopped) {
+                    // The upload box is still shown, so the user can go on.
+                    setErrorMessage(error.message);
+                }
+            } finally {
+                if (!stopped) {
+                    setLookingForLatestImport(false);
+                }
+            }
+        };
+
+        findLatestImport();
+
+        return () => {
+            stopped = true;
+        };
+    }, [username]);
 
     // Poll the progress every 2 seconds until the job is finished.
     // A new setTimeout is only started after the previous answer arrived,
@@ -85,8 +127,8 @@ function Import() {
                     return;
                 }
                 if (error.status === 404) {
-                    // The job is gone (or belongs to someone else). Start over.
-                    forgetJob();
+                    // The job is gone. Start over.
+                    showUploadBox();
                     return;
                 }
                 // Probably a short network problem: show it, and keep trying.
@@ -102,7 +144,7 @@ function Import() {
             stopped = true;
             clearTimeout(timeoutId);
         };
-        // forgetJob and loadViewed are left out on purpose: they are new
+        // showUploadBox and loadViewed are left out on purpose: they are new
         // functions on every render, and listing them would restart the
         // polling every time the page re-renders.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -124,7 +166,7 @@ function Import() {
                 setInfoMessage("You uploaded this file before, so here is that import again. Nothing was imported twice.");
             }
             setProgress(null);
-            rememberJob(uploadResult.job_id);
+            showJob(uploadResult.job_id);
         } catch (error) {
             setErrorMessage(error.message);
         } finally {
@@ -146,7 +188,7 @@ function Import() {
     const handleStartNewImport = () => {
         setInfoMessage("");
         setErrorMessage("");
-        forgetJob();
+        showUploadBox();
     };
 
     if (!username) {
@@ -168,7 +210,15 @@ function Import() {
             {errorMessage && <p className="mb-4 text-sm text-danger">{errorMessage}</p>}
             {infoMessage && <p className="mb-4 text-sm text-accent">{infoMessage}</p>}
 
-            {!jobId && <FileDropZone onFileChosen={handleFileChosen} uploading={uploading} />}
+            {lookingForLatestImport && (
+                <div className="flex justify-center items-center h-40">
+                    <div className="animate-spin rounded-full h-10 w-10 border-t-2 border-accent"></div>
+                </div>
+            )}
+
+            {!lookingForLatestImport && !jobId && (
+                <FileDropZone onFileChosen={handleFileChosen} uploading={uploading} />
+            )}
 
             {jobId && !progress && (
                 <div className="flex justify-center items-center h-40">

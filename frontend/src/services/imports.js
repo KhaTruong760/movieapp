@@ -32,6 +32,24 @@ export const uploadImportFile = async (file) => {
     }
 };
 
+// The user's newest import, or null if they have never imported anything.
+// It has the same fields as getImportProgress returns.
+export const getLatestImport = async () => {
+    try {
+        const response = await axios.get(IMPORTS_URL, {
+            params: { limit: 1 },
+            withCredentials: true,
+        });
+        const imports = response.data.imports;
+        if (imports.length === 0) {
+            return null;
+        }
+        return imports[0];
+    } catch (error) {
+        throw toReadableError(error, "Could not load your imports.");
+    }
+};
+
 // Progress of one job: status, processed_rows, total_rows, row_counts, error_message.
 export const getImportProgress = async (jobId) => {
     try {
