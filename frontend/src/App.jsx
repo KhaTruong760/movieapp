@@ -7,6 +7,7 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import Viewed from './pages/Viewed';
 import Recommend from './pages/Recommend';
+import Import from './pages/Import';
 import { MovieProvider } from './context/MovieContext';
 import { Route, Routes } from 'react-router-dom';
 
@@ -26,6 +27,7 @@ function App() {
           <Route path="/watchlist" element={<Watchlist />} />
           <Route path="/viewed" element={<Viewed />} />
           <Route path="/recommend" element={<Recommend />} />
+          <Route path="/import" element={<Import />} />
         </Route>
       </Routes>
     </MovieProvider>

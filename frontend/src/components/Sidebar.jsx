@@ -4,7 +4,7 @@ import { FaClapperboard } from "react-icons/fa6";
 import { HiSparkles } from "react-icons/hi2";
 import {
     FiHome, FiBookmark, FiHeart, FiCheckCircle, FiMoreHorizontal,
-    FiZap, FiSmile, FiFeather, FiGlobe, FiEye, FiPenTool, FiCompass
+    FiZap, FiSmile, FiFeather, FiGlobe, FiEye, FiPenTool, FiCompass, FiUpload
 } from "react-icons/fi";
 import { GENRES, MORE_GENRES } from "../services/api";
 
@@ -59,6 +59,9 @@ function Sidebar() {
                 </NavLink>
                 <NavLink to="/recommend" className={linkClass}>
                     <HiSparkles size={18} /> Recommendations
+                </NavLink>
+                <NavLink to="/import" className={linkClass}>
+                    <FiUpload size={18} /> Import
                 </NavLink>
             </nav>
 
