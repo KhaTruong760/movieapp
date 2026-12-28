@@ -4,6 +4,7 @@ POST /imports saves the file's rows and queues a job, then answers 202
 Accepted at once. The worker does the slow part (matching each row to a
 movie). The other endpoints let the frontend follow the job:
 
+    GET  /imports                                       the user's imports, newest first
     GET  /imports/{job_id}                              progress and counts
     GET  /imports/{job_id}/rows?status=ambiguous        the rows themselves
     POST /imports/{job_id}/rows/{row_no}/resolve        the user picks the movie
@@ -49,6 +50,10 @@ RESOLVABLE_ROW_STATUSES = ("ambiguous", "failed")
 # How many rows GET /imports/{job_id}/rows returns at most in one page.
 DEFAULT_ROWS_PAGE_SIZE = 100
 MAX_ROWS_PAGE_SIZE = 500
+
+# How many jobs GET /imports returns at most in one page.
+DEFAULT_JOBS_PAGE_SIZE = 20
+MAX_JOBS_PAGE_SIZE = 100
 
 
 @router.post("/imports")
@@ -159,6 +164,44 @@ def job_summary(job: ImportJob, duplicate: bool) -> dict:
     }
 
 
+@router.get("/imports")
+def list_imports(
+    limit: int = Query(default=DEFAULT_JOBS_PAGE_SIZE, ge=1, le=MAX_JOBS_PAGE_SIZE),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    current: User = Depends(get_current_user),
+):
+    """The current user's imports, newest first.
+
+    Each job looks exactly like the answer of GET /imports/{job_id}, so the
+    frontend can show one with the same code. "?limit=1" gives the latest
+    import, for example to show it again after a page reload.
+    """
+    query = db.query(ImportJob).filter(ImportJob.user_id == current.id)
+    total = query.count()
+
+    # The id is a tie-breaker, so two jobs created at the same moment still
+    # come in the same order on every request, and paging never skips one.
+    jobs = (
+        query.order_by(ImportJob.created_at.desc(), ImportJob.id.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
+
+    job_ids = []
+    for job in jobs:
+        job_ids.append(job.id)
+    # One query for the counts of every job on this page, not one per job.
+    row_counts_by_job_id = count_rows_by_status_for_jobs(db, job_ids)
+
+    job_dicts = []
+    for job in jobs:
+        job_dicts.append(job_details(job, row_counts_by_job_id[job.id]))
+
+    return {"total": total, "limit": limit, "offset": offset, "imports": job_dicts}
+
+
 @router.get("/imports/{job_id}")
 def get_import(
     job_id: UUID,
@@ -167,17 +210,8 @@ def get_import(
 ):
     """Progress of one import. The frontend polls this every 2 seconds."""
     job = find_job_of_user(db, job_id, current.id)
-
-    progress = job_summary(job, duplicate=False)
-    # "duplicate" only means something as the answer to an upload.
-    del progress["duplicate"]
-
-    progress["original_filename"] = job.original_filename
-    progress["error_message"] = job.error_message
-    progress["created_at"] = format_datetime(job.created_at)
-    progress["finished_at"] = format_datetime(job.finished_at)
-    progress["row_counts"] = count_rows_by_status(db, job.id)
-    return progress
+    row_counts = count_rows_by_status(db, job.id)
+    return job_details(job, row_counts)
 
 
 @router.get("/imports/{job_id}/rows")
@@ -312,21 +346,51 @@ def save_rating(db: Session, user_id: int, movie_id: int, rating: int) -> None:
     db.execute(statement)
 
 
+def job_details(job: ImportJob, row_counts: dict) -> dict:
+    """Everything about one job, as GET /imports and GET /imports/{job_id} show it."""
+    details = job_summary(job, duplicate=False)
+    # "duplicate" only means something as the answer to an upload.
+    del details["duplicate"]
+
+    details["original_filename"] = job.original_filename
+    details["error_message"] = job.error_message
+    details["created_at"] = format_datetime(job.created_at)
+    details["finished_at"] = format_datetime(job.finished_at)
+    details["row_counts"] = row_counts
+    return details
+
+
 def count_rows_by_status(db: Session, job_id: UUID) -> dict:
-    # Start every status at 0, so the frontend always gets all five keys.
-    counts = {}
-    for status in ROW_STATUSES:
-        counts[status] = 0
+    row_counts_by_job_id = count_rows_by_status_for_jobs(db, [job_id])
+    return row_counts_by_job_id[job_id]
+
+
+def count_rows_by_status_for_jobs(db: Session, job_ids: list) -> dict:
+    """For each job id, how many of its rows have each status.
+
+    Returns {job_id: {"pending": 0, "matched": 12, ...}}. Every job and
+    every status is in the answer, with 0 where there are no rows, so the
+    frontend always gets all five keys.
+    """
+    row_counts_by_job_id = {}
+    for job_id in job_ids:
+        counts = {}
+        for status in ROW_STATUSES:
+            counts[status] = 0
+        row_counts_by_job_id[job_id] = counts
+
+    if len(job_ids) == 0:
+        return row_counts_by_job_id
 
     results = (
-        db.query(ImportRow.status, func.count())
-        .filter(ImportRow.job_id == job_id)
-        .group_by(ImportRow.status)
+        db.query(ImportRow.job_id, ImportRow.status, func.count())
+        .filter(ImportRow.job_id.in_(job_ids))
+        .group_by(ImportRow.job_id, ImportRow.status)
         .all()
     )
-    for status, number_of_rows in results:
-        counts[status] = number_of_rows
-    return counts
+    for job_id, status, number_of_rows in results:
+        row_counts_by_job_id[job_id][status] = number_of_rows
+    return row_counts_by_job_id
 
 
 def import_row_to_dict(row: ImportRow) -> dict:

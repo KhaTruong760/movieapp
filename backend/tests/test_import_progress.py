@@ -1,5 +1,6 @@
 """Tests for following an import after the upload (week 4, step 6).
 
+    GET  /api/v1/imports                                  the user's imports
     GET  /api/v1/imports/{job_id}                         progress and counts
     GET  /api/v1/imports/{job_id}/rows?status=...         the rows
     POST /api/v1/imports/{job_id}/rows/{row_no}/resolve   pick the movie
@@ -8,6 +9,7 @@ The jobs are written straight into the database, in the state the worker
 would leave them, so these tests do not depend on the worker.
 """
 
+from datetime import datetime
 from uuid import uuid4
 
 from app.models import ImportJob, ImportRow, Movie, MovieRating, User, Viewed
@@ -82,6 +84,108 @@ def get_row(db_session, job, row_no):
 
 def resolve_url(job, row_no):
     return f"/api/v1/imports/{job.id}/rows/{row_no}/resolve"
+
+
+def make_job_created_at(db_session, user, created_at, filename):
+    job = make_job(db_session, user)
+    job.created_at = created_at
+    job.original_filename = filename
+    db_session.commit()
+    return job
+
+
+# ---------------------------------------------------------------------------
+# GET /imports
+# ---------------------------------------------------------------------------
+
+
+async def test_list_requires_login(client):
+    response = await client.get("/api/v1/imports")
+
+    assert response.status_code == 401
+
+
+async def test_list_is_empty_for_a_new_user(logged_in_client):
+    response = await logged_in_client.get("/api/v1/imports")
+
+    assert response.status_code == 200
+    assert response.json() == {"total": 0, "limit": 20, "offset": 0, "imports": []}
+
+
+async def test_list_shows_newest_import_first(logged_in_client, db_session):
+    user = get_user(db_session)
+    make_job_created_at(db_session, user, datetime(2026, 1, 1), "old.csv")
+    make_job_created_at(db_session, user, datetime(2026, 3, 1), "newest.csv")
+    make_job_created_at(db_session, user, datetime(2026, 2, 1), "middle.csv")
+
+    response = await logged_in_client.get("/api/v1/imports")
+
+    body = response.json()
+    assert body["total"] == 3
+    filenames = []
+    for job in body["imports"]:
+        filenames.append(job["original_filename"])
+    assert filenames == ["newest.csv", "middle.csv", "old.csv"]
+
+
+async def test_list_entries_look_like_the_single_job_answer(logged_in_client, db_session):
+    job = make_job(db_session, get_user(db_session))
+
+    list_response = await logged_in_client.get("/api/v1/imports")
+    single_response = await logged_in_client.get(f"/api/v1/imports/{job.id}")
+
+    assert list_response.json()["imports"][0] == single_response.json()
+
+
+async def test_list_counts_rows_separately_for_each_job(logged_in_client, db_session):
+    user = get_user(db_session)
+    older_job = make_job_created_at(db_session, user, datetime(2026, 1, 1), "old.csv")
+    newer_job = make_job_created_at(db_session, user, datetime(2026, 2, 1), "new.csv")
+    # Change one row of the newer job only.
+    row = db_session.get(ImportRow, (newer_job.id, 5))
+    row.status = "failed"
+    db_session.commit()
+
+    response = await logged_in_client.get("/api/v1/imports")
+
+    newer_counts = response.json()["imports"][0]["row_counts"]
+    older_counts = response.json()["imports"][1]["row_counts"]
+    assert newer_counts == {"pending": 0, "matched": 1, "ambiguous": 1, "failed": 2, "skipped": 1}
+    assert older_counts == {"pending": 1, "matched": 1, "ambiguous": 1, "failed": 1, "skipped": 1}
+    assert response.json()["imports"][1]["job_id"] == str(older_job.id)
+
+
+async def test_list_comes_in_pages(logged_in_client, db_session):
+    user = get_user(db_session)
+    make_job_created_at(db_session, user, datetime(2026, 1, 1), "first.csv")
+    make_job_created_at(db_session, user, datetime(2026, 2, 1), "second.csv")
+    make_job_created_at(db_session, user, datetime(2026, 3, 1), "third.csv")
+
+    response = await logged_in_client.get("/api/v1/imports?limit=1&offset=1")
+
+    body = response.json()
+    assert body["total"] == 3
+    assert body["limit"] == 1
+    assert body["offset"] == 1
+    assert len(body["imports"]) == 1
+    assert body["imports"][0]["original_filename"] == "second.csv"
+
+
+async def test_list_shows_only_the_users_own_imports(logged_in_client, db_session):
+    make_job(db_session, make_other_user(db_session))
+    own_job = make_job(db_session, get_user(db_session))
+
+    response = await logged_in_client.get("/api/v1/imports")
+
+    body = response.json()
+    assert body["total"] == 1
+    assert body["imports"][0]["job_id"] == str(own_job.id)
+
+
+async def test_list_page_size_over_the_limit_is_400(logged_in_client):
+    response = await logged_in_client.get("/api/v1/imports?limit=1000")
+
+    assert response.status_code == 400
 
 
 # ---------------------------------------------------------------------------
